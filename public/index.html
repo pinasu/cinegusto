@@ -238,7 +238,7 @@ const SYNC=['ratings','watch','dismissed'];const SETK=['region','providers','onl
 const blank=()=>({settings:{region:'IT',providers:[],onlyMine:true,provInit:false},ratings:{},watch:{},dismissed:{},recs:null});
 let S=blank();
 let SV={hasKey:false,keySource:'',authRequired:false};
-let SNAP={settings:{}},QUEUE=[],REV=-1,saveT,flushT=null,flushing=false;
+let SNAP={settings:{}},QUEUE=[],REV=-1,ACKS=0,saveT=null,flushT=null,flushing=false;
 try{S.recs=JSON.parse(localStorage.getItem('cinegusto_recs')||'null')}catch(e){}
 try{QUEUE=JSON.parse(localStorage.getItem('cinegusto_queue')||'[]')||[]}catch(e){QUEUE=[]}
 function snapTake(){SNAP={settings:{}};for(const c of SYNC){SNAP[c]={};for(const k in S[c])SNAP[c][k]=JSON.stringify(S[c][k])}for(const k of SETK)SNAP.settings[k]=JSON.stringify(S.settings[k])}
@@ -247,9 +247,12 @@ function diff(){const ops=[];
  for(const k of SETK){if(JSON.stringify(S.settings[k])!==SNAP.settings[k])ops.push({c:'settings',k,v:S.settings[k]??null})}
  return ops}
 const persistQ=()=>{try{localStorage.setItem('cinegusto_queue',JSON.stringify(QUEUE))}catch(e){}};
-const save=()=>{clearTimeout(saveT);saveT=setTimeout(()=>{
+// Le modifiche (differenze rispetto all'ultima istantanea) entrano in coda: subito con
+// commit(), oppure 250 ms dopo l'ultima con save()
+function commit(){clearTimeout(saveT);saveT=null;
  try{localStorage.setItem('cinegusto_recs',JSON.stringify(S.recs))}catch(e){}
- const ops=diff();if(ops.length){snapTake();QUEUE.push(...ops);persistQ();flush()}},250)};
+ const ops=diff();if(!ops.length)return false;snapTake();QUEUE.push(...ops);persistQ();return true}
+const save=()=>{clearTimeout(saveT);saveT=setTimeout(()=>{if(commit())flush()},250)};
 const post=(u,b)=>fetch(u,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CineGusto':'1'},body:JSON.stringify(b)});
 function syncInd(ok){const e=document.getElementById('sync');if(e)e.classList.toggle('on',!ok)}
 // Invio a blocchi (il server accetta al massimo 5000 operazioni e 4 MB per richiesta).
@@ -267,7 +270,9 @@ async function flush(){
    if(r.status===401){showLogin();return}
    if(r.status===400){if(n>1)lim=Math.ceil(n/2);else{QUEUE.splice(0,1);persistQ();dropped++;lim=MAXOPS}continue}
    if(!r.ok)throw new Error('HTTP '+r.status);
-   const j=await r.json();REV=j.rev;QUEUE.splice(0,n);persistQ();
+   // REV resta valido solo se nessun altro ha scritto in mezzo (rev cresciuto di 1);
+   // altrimenti è ignoto (-1) e il prossimo pull() scarica le modifiche degli altri
+   const j=await r.json();ACKS++;REV=j.rev===REV+1?j.rev:j.rev>REV?-1:REV;QUEUE.splice(0,n);persistQ();
   }
   ok=true;
  }catch(e){}
@@ -277,13 +282,21 @@ async function flush(){
  if(!ok)flushT=setTimeout(flush,8000);
 }
 async function pull(){
- const r=await fetch('/api/state',{credentials:'same-origin',cache:'no-store'});
- if(r.status===401){showLogin();return false}
- if(!r.ok)throw new Error('HTTP '+r.status);
- const j=await r.json();if(j.rev===REV)return false;REV=j.rev;
- S.settings=Object.assign(blank().settings,j.settings||{});for(const c of SYNC)S[c]=j[c]||{};
- for(const o of QUEUE){if(o.c==='settings')S.settings[o.k]=o.v;else if(!SYNC.includes(o.c))continue;else if(o.v===null)delete S[o.c][o.k];else S[o.c][o.k]=o.v}
- snapTake();return true;
+ for(let i=0;i<3;i++){
+  const a0=ACKS;
+  const r=await fetch('/api/state',{credentials:'same-origin',cache:'no-store'});
+  if(r.status===401){showLogin();return false}
+  if(!r.ok)throw new Error('HTTP '+r.status);
+  const j=await r.json();
+  if(ACKS!==a0)continue; // un nostro invio è stato confermato nel frattempo: la risposta può essere vecchia
+  if(j.rev===REV)return false;
+  commit(); // le modifiche ancora in attesa entrano in coda, così vengono riapplicate e non si perdono
+  REV=j.rev;
+  S.settings=Object.assign(blank().settings,j.settings||{});for(const c of SYNC)S[c]=j[c]||{};
+  for(const o of QUEUE){if(o.c==='settings')S.settings[o.k]=o.v;else if(!SYNC.includes(o.c))continue;else if(o.v===null)delete S[o.c][o.k];else S[o.c][o.k]=o.v}
+  snapTake();if(QUEUE.length)flush();return true;
+ }
+ REV=-1;return false;
 }
 const PCM={};
 const META={};const DET={};let PROVLIST=null;
