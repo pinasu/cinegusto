@@ -176,6 +176,7 @@ class Store:
         # quello periodico eventualmente in corso, non saltarlo.
         self.flush_lock = threading.Lock()
         self.closed = False
+        self._gz = None  # (rev, stato compresso) per GET /api/state
         self.path = os.path.join(DATA_DIR, "state.json")
         self.backup_dir = os.path.join(DATA_DIR, "backups")
         os.makedirs(self.backup_dir, exist_ok=True)
@@ -206,6 +207,21 @@ class Store:
     def dump(self):
         with self.lock:
             return json.dumps(self.state, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    def dump_gzip(self):
+        """Stato compresso, riusato finché il rev non cambia: ogni dispositivo lo chiede
+        a ogni apertura dell'app e sul Pi 1 serializzare e comprimere qualche centinaio
+        di voti costa secondi di CPU. Occupa circa un quarto della dimensione del JSON."""
+        with self.lock:
+            rev = self.state["rev"]
+            if self._gz is not None and self._gz[0] == rev:
+                return self._gz[1]
+            data = self.dump()
+        gz = gzip.compress(data, 5)
+        with self.lock:
+            if self.state["rev"] == rev:
+                self._gz = (rev, gz)
+        return gz
 
     def apply(self, ops):
         if not isinstance(ops, list) or len(ops) > 5000:
@@ -704,7 +720,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.authed():
                     return self.send_json(401, {"error": "auth"})
                 if path == "/api/state":
-                    return self.send_bytes(200, APP.store.dump(), extra={"Cache-Control": "no-store"})
+                    return self.send_bytes(200, APP.store.dump_gzip(), extra={"Cache-Control": "no-store"}, gzipped=True)
                 if path.startswith("/api/tmdb/"):
                     tpath = path[len("/api/tmdb"):]
                     try:
