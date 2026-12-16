@@ -8,7 +8,8 @@ import { backupFile, manyRatings } from './data.mjs';
 import { openApp, startStack } from './stack.mjs';
 
 const skip = findChrome() ? false : 'Chrome/Chromium non trovato (imposta CHROME_BIN)';
-export const HEAP_LIMIT_MB = Number(process.env.CG_HEAP_LIMIT_MB || 40);
+// Misure su Chrome 159: 14,7 MB prima della correzione UI-08, 8,3 MB dopo
+export const HEAP_LIMIT_MB = Number(process.env.CG_HEAP_LIMIT_MB || 11);
 
 async function heapMB(p) {
   await p.send('HeapProfiler.enable');

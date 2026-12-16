@@ -332,9 +332,20 @@ function errMsg(e){const m=e.message;return m==='401'?'Chiave TMDB non valida: c
 function remember(list){for(const m of list||[])if(m&&m.id&&!META[m.id])META[m.id]={id:m.id,title:m.title||m.name,date:m.release_date||'',poster:m.poster_path||m.poster||'',g:m.genre_ids||(m.genres||[]).map(x=>x.id)||[],va:m.vote_average||0,vc:m.vote_count||0,pop:m.popularity||0};return list}
 const slim=m=>({id:m.id,title:m.title,date:m.release_date||'',poster:m.poster_path||'',g:m.genre_ids||[],va:m.vote_average||0,vc:m.vote_count||0});
 
+// In memoria resta solo ciò che l'app legge dalla scheda TMDB (la scheda completa, con cast
+// e troupe interi e trame dei film collegati, pesa circa 100 KB e DET non si svuota mai).
+// Restano interi: generi, parole chiave, registi, piattaforme, risultati collegati e trailer.
+const pick=(o,ks)=>{const r={};if(o)for(const k of ks)if(o[k]!==undefined)r[k]=o[k];return r};
+const RELK=['id','title','release_date','poster_path','genre_ids','vote_average','vote_count','popularity'];
+const relList=x=>x&&{results:(x.results||[]).map(m=>pick(m,RELK))};
+function trimDet(d){return{...pick(d,['id','title','original_title','overview','release_date','runtime','genres','vote_average','vote_count','popularity','poster_path','backdrop_path']),
+ credits:{cast:(d.credits?.cast||[]).slice(0,8).map(c=>pick(c,['id','name'])),crew:(d.credits?.crew||[]).filter(c=>c.job==='Director').map(c=>pick(c,['id','name','job']))},
+ keywords:{keywords:(d.keywords?.keywords||[]).map(k=>pick(k,['id','name']))},'watch/providers':d['watch/providers'],
+ recommendations:relList(d.recommendations),similar:relList(d.similar),
+ videos:{results:(d.videos?.results||[]).filter(x=>x.site==='YouTube'&&/Trailer|Teaser/.test(x.type)).map(x=>pick(x,['site','type','iso_639_1','key']))}}}
 async function details(id){
  if(DET[id])return DET[id];
- const d=await api('/movie/'+id,{append_to_response:'credits,keywords,watch/providers,recommendations,similar,videos',include_video_language:'it,en'});
+ const d=trimDet(await api('/movie/'+id,{append_to_response:'credits,keywords,watch/providers,recommendations,similar,videos',include_video_language:'it,en'}));
  DET[id]=d;
  PCM[id]={t:Date.now(),r:d['watch/providers']?.results||{}};
  remember([d]);remember(d.recommendations?.results);remember(d.similar?.results);
