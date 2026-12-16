@@ -591,20 +591,36 @@ class TestStatici(BaseTMDB):
         self.assertEqual((st3, h3["cache-control"]), (200, "public, max-age=86400"))
         self.assertEqual(srv.request("GET", "/nonesiste.js")[0], 404)
 
-    def test_stato_compresso_riusato_finche_non_cambia(self):
+    def test_stato_via_http_compresso_e_non(self):
         srv = self.start()
         srv.login()
         srv.json("POST", "/api/ops", {"ops": [{"c": "ratings", "k": str(i), "v": {"id": i, "title": "Film %d" % i, "stars": 4}} for i in range(300)]})
         a = srv.request("GET", "/api/state", gzip_ok=True)
-        time.sleep(1.1)                 # gzip scrive l'ora nell'intestazione: senza cache i byte cambiano
-        b = srv.request("GET", "/api/state", gzip_ok=True)
         self.assertEqual(a[1].get("content-encoding"), "gzip")
-        self.assertEqual(a[2], b[2], "stato invariato: la risposta compressa va riusata")
         srv.json("POST", "/api/ops", {"ops": [{"c": "dismissed", "k": "9", "v": 1}]})
         c = json.loads(gzip.decompress(srv.request("GET", "/api/state", gzip_ok=True)[2]).decode())
-        self.assertEqual((c["rev"], c["dismissed"]), (2, {"9": 1}))
+        self.assertEqual((c["rev"], c["dismissed"], len(c["ratings"])), (2, {"9": 1}, 300))
         plain = json.loads(srv.request("GET", "/api/state")[2].decode())
         self.assertEqual(plain, c)
+
+
+class TestStatoCompresso(unittest.TestCase):
+    def test_stato_compresso_riusato_finche_non_cambia(self):
+        mod = load_server()
+        self.addCleanup(shutil.rmtree, mod.TEST_TMP, True)
+        st = mod.Store()
+        st.apply([{"c": "ratings", "k": str(i), "v": {"id": i, "stars": 4}} for i in range(300)])
+        calls = []
+        real = st.dump
+        st.dump = lambda: calls.append(1) or real()
+        a = st.dump_gzip()
+        b = st.dump_gzip()
+        self.assertEqual(len(calls), 1, "stato invariato: niente nuova serializzazione e compressione")
+        self.assertIs(a, b)
+        st.apply([{"c": "dismissed", "k": "9", "v": 1}])
+        c = json.loads(gzip.decompress(st.dump_gzip()).decode())
+        self.assertEqual((c["rev"], c["dismissed"]), (2, {"9": 1}))
+        self.assertEqual(len(calls), 2)
 
 
 # ---------------------------------------------------------------------------

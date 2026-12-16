@@ -39,6 +39,17 @@ describe('sicurezza', { skip }, () => {
     } finally { await p.close(); await s.stop(); }
   });
 
+  test('la CSP blocca un gestore di evento in linea anche se finisse nella pagina', async () => {
+    const s = await startStack();
+    const p = await openApp(browser, s);
+    try {
+      await p.eval(`document.body.insertAdjacentHTML('beforeend','<img id="inl" src="/nonesiste.png" onerror="window.__inl=1">');true`);
+      await sleep(800);
+      assert.equal(await p.eval('window.__inl||0'), 0, 'il gestore onerror non deve essere eseguito');
+      assert.ok((await p.csp()).some((v) => /^script-src/.test(String(v))), 'violazione CSP segnalata');
+    } finally { await p.close(); await s.stop(); }
+  });
+
   test('la pagina rispetta la CSP: nessuna violazione e nessun errore JavaScript nelle sei sezioni e nella scheda', async () => {
     const s = await startStack();
     const p = await openApp(browser, s);

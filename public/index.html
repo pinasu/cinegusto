@@ -280,7 +280,7 @@ const META={};const DET={};let PROVLIST=null;
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const yr=d=>d?String(d).slice(0,4):'';
-const img=(p,s='w342')=>p?IMG+s+p:'';
+const img=(p,s='w342')=>typeof p==='string'&&/^\/[\w.-]+$/.test(p)?IMG+s+p:'';
 function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('on');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('on'),2400)}
 async function pool(items,n,fn){const out=[];let i=0;await Promise.all(Array.from({length:Math.min(n,items.length)},async()=>{while(i<items.length){const k=i++;try{out[k]=await fn(items[k],k)}catch(e){out[k]=null}}}));return out}
 
@@ -367,19 +367,20 @@ function dismiss(id){S.dismissed[id]=1;save();const c=document.querySelector(`.c
 function unrate(id){delete S.ratings[id];S.recs=null;save();render();toast('Valutazione rimossa')}
 
 /* ---------- componenti ---------- */
-const starsHTML=(id,v=0,big)=>`<div class="stars${big?' big':''}" data-rate="${id}" role="group" aria-label="Il tuo voto">${[1,2,3,4,5].map(n=>`<button type="button" data-star="${n}" class="${n<=v?'on':''}" aria-label="${n} stelle">★</button>`).join('')}</div>`;
+const starsHTML=(id,v=0,big)=>`<div class="stars${big?' big':''}" data-rate="${esc(id)}" role="group" aria-label="Il tuo voto">${[1,2,3,4,5].map(n=>`<button type="button" data-star="${n}" class="${n<=v?'on':''}" aria-label="${n} stelle">★</button>`).join('')}</div>`;
 function card(m,o={}){
  const r=S.ratings[m.id];
  const sc=o.score!=null?pct(o.score):null;
- return`<article class="card" data-id="${m.id}">
- <button class="poster" data-open="${m.id}" aria-label="Apri ${esc(m.title)}">${m.poster?`<img loading="lazy" src="${img(m.poster)}" alt="">`:`<span class="noimg">${esc(m.title)}</span>`}
+ const id=esc(m.id),pu=img(m.poster);
+ return`<article class="card" data-id="${id}">
+ <button class="poster" data-open="${id}" aria-label="Apri ${esc(m.title)}">${pu?`<img loading="lazy" src="${pu}" alt="">`:`<span class="noimg">${esc(m.title)}</span>`}
  ${sc!=null&&!r?`<span class="match${sc>=75?' hi':''}">${sc}%</span>`:''}${o.avail?'<span class="mine">Sulle tue</span>':''}</button>
  <h3>${esc(m.title)}</h3>
  <p class="m">${[yr(m.date),(m.g||[]).slice(0,2).map(g=>GENRES[g]).filter(Boolean).join(', '),m.va?'TMDB '+(+m.va).toFixed(1):''].filter(Boolean).map(esc).join(' · ')}</p>
  ${o.why?`<p class="why">${esc(o.why)}</p>`:''}
- <div class="prov" data-prov="${m.id}"></div>
- ${o.rateMode||r?starsHTML(m.id,r?.stars||0):`<div class="acts"><button class="btn" data-wl="${m.id}">${S.watch[m.id]?'✓ In lista':'+ Da vedere'}</button>${o.dismiss?`<button class="btn x" data-dismiss="${m.id}" aria-label="Non mi interessa" title="Non mi interessa">✕</button>`:''}</div>`}
- ${o.rateMode||r?'':`<button class="btn sm ghost" data-ratebtn="${m.id}">L'ho visto: valuta</button>`}
+ <div class="prov" data-prov="${id}"></div>
+ ${o.rateMode||r?starsHTML(m.id,r?.stars||0):`<div class="acts"><button class="btn" data-wl="${id}">${S.watch[m.id]?'✓ In lista':'+ Da vedere'}</button>${o.dismiss?`<button class="btn x" data-dismiss="${id}" aria-label="Non mi interessa" title="Non mi interessa">✕</button>`:''}</div>`}
+ ${o.rateMode||r?'':`<button class="btn sm ghost" data-ratebtn="${id}">L'ho visto: valuta</button>`}
  </article>`;
 }
 function fillProviders(root=document){
@@ -494,14 +495,14 @@ async function viewExplore(v){
   viewExplore(v).then(()=>runExplore(true))};
  const kq=$('#kwq');let kt;
  kq.oninput=()=>{clearTimeout(kt);kt=setTimeout(async()=>{const s=kq.value.trim();const l=$('#kwl');if(s.length<2){l.hidden=true;return}
-  try{const r=await api('/search/keyword',{query:s,language:''});l.innerHTML=r.results.slice(0,7).map(x=>`<button data-kw="${x.id}" data-n="${esc(x.name)}">${esc(x.name)}</button>`).join('')||'<button disabled>Nessun tema trovato</button>';l.hidden=false}catch(e){}},300)};
+  try{const r=await api('/search/keyword',{query:s,language:''});l.innerHTML=r.results.slice(0,7).map(x=>`<button data-kw="${esc(x.id)}" data-n="${esc(x.name)}">${esc(x.name)}</button>`).join('')||'<button disabled>Nessun tema trovato</button>';l.hidden=false}catch(e){}},300)};
  $('#kwl').onclick=e=>{const b=e.target.closest('[data-kw]');if(!b)return;if(!EX.kw.some(k=>k.id==b.dataset.kw))EX.kw.push({id:+b.dataset.kw,name:b.dataset.n});kq.value='';$('#kwl').hidden=true;drawKw()};
  $('#exreset').onclick=()=>{Object.assign(EX,{q:'',g:[],kw:[],from:'',to:'',min:0,sort:'affinity',results:[]});viewExplore(v)};
  $('#exgo').onclick=()=>runExplore(true);
  $('#exq').onkeydown=e=>{if(e.key==='Enter')runExplore(true)};
  if(EX.results.length)drawExplore();
 }
-function drawKw(){const c=$('#kwc');if(c)c.innerHTML=EX.kw.map(k=>`<button class="chip kw on" data-rmkw="${k.id}">${esc(k.name)} ✕</button>`).join('')}
+function drawKw(){const c=$('#kwc');if(c)c.innerHTML=EX.kw.map(k=>`<button class="chip kw on" data-rmkw="${esc(k.id)}">${esc(k.name)} ✕</button>`).join('')}
 async function runExplore(reset){
  EX.q=$('#exq').value.trim();EX.from=$('#exfrom').value;EX.to=$('#exto').value;EX.sort=$('#exsort').value;EX.mine=$('#exmine').checked;EX.hideSeen=$('#exseen').checked;
  if(reset){EX.page=1;EX.results=[]}
@@ -550,7 +551,7 @@ function viewSeen(v){
   let l=all.filter(r=>(r.title||'').toLowerCase().includes(SEEN.q.toLowerCase()));
   if(SEEN.min>0)l=l.filter(r=>r.stars>=SEEN.min);if(SEEN.min<0)l=l.filter(r=>r.stars<=-SEEN.min);
   l.sort((a,b)=>SEEN.sort==='stars'?b.stars-a.stars||b.at-a.at:SEEN.sort==='title'?(a.title||'').localeCompare(b.title||''):SEEN.sort==='date'?(b.date||'').localeCompare(a.date||''):b.at-a.at);
-  $('#sOut').innerHTML=all.length?(l.length?`<div class="list">${l.map(r=>{META[r.id]=META[r.id]||r;return`<div class="item"><button class="ph" data-open="${r.id}" aria-label="Apri">${r.poster?`<img loading="lazy" src="${img(r.poster,'w154')}" alt="">`:''}</button>
+  $('#sOut').innerHTML=all.length?(l.length?`<div class="list">${l.map(r=>{META[r.id]=META[r.id]||r;const pu=img(r.poster,'w154');return`<div class="item"><button class="ph" data-open="${esc(r.id)}" aria-label="Apri">${pu?`<img loading="lazy" src="${pu}" alt="">`:''}</button>
    <div><h3>${esc(r.title)}</h3><p>${esc([yr(r.date),(r.d?.g||r.g||[]).slice(0,3).map(g=>GENRES[g]).filter(Boolean).join(', '),r.d?.dir?.[0]?'di '+r.d.dir[0][1]:''].filter(Boolean).join(' · '))}</p>${r.note?`<p class="note">“${esc(r.note)}”</p>`:''}</div>
    <div class="side">${starsHTML(r.id,r.stars)}</div></div>`}).join('')}</div>`:'<div class="empty"><b>Nessun risultato</b>Cambia la ricerca o il filtro.</div>'):
    `<div class="empty"><b>Ancora nessun film</b>Vai su <a href="#per-te">Per te</a> o <a href="#esplora">Esplora</a> e valuta quelli che hai visto.</div>`;
@@ -659,7 +660,7 @@ function drawProv(){
  const out=$('#pOut');if(!out||!PROVLIST)return;const q=($('#pq')?.value||'').toLowerCase();const s=mineSet();
  const l=PROVLIST.filter(p=>p.provider_name.toLowerCase().includes(q)).sort((a,b)=>s.has(b.provider_id)-s.has(a.provider_id));
  $('#pcount').textContent=S.settings.providers.length+' selezionate';
- out.innerHTML=`<div class="pgrid">${l.map(p=>`<button class="pbtn ${s.has(p.provider_id)?'on':''}" data-pid="${p.provider_id}" aria-pressed="${s.has(p.provider_id)}"><img src="${img(p.logo_path,'w92')}" alt="" loading="lazy">${esc(p.provider_name)}</button>`).join('')}</div>`;
+ out.innerHTML=`<div class="pgrid">${l.map(p=>`<button class="pbtn ${s.has(p.provider_id)?'on':''}" data-pid="${esc(p.provider_id)}" aria-pressed="${s.has(p.provider_id)}"><img src="${img(p.logo_path,'w92')}" alt="" loading="lazy">${esc(p.provider_name)}</button>`).join('')}</div>`;
 }
 
 /* ---------- SCHEDA FILM ---------- */
@@ -676,7 +677,7 @@ async function openMovie(id){
   const P=profile();const sc=pct(affinity(META[id]||slim(d),P));
   const rel=[...(d.recommendations?.results||[])].filter(m=>!S.ratings[m.id]).slice(0,14);
   md.innerHTML=`<button class="close" data-close aria-label="Chiudi">✕</button>
-  <div class="mhead" style="${d.backdrop_path?`background-image:url('${img(d.backdrop_path,'w1280')}')`:''}"></div>
+  <div class="mhead" style="${img(d.backdrop_path)?`background-image:url('${img(d.backdrop_path,'w1280')}')`:''}"></div>
   <div class="mbody"><div class="mp">${d.poster_path?`<img src="${img(d.poster_path,'w500')}" alt="">`:''}</div>
   <div class="info"><h2>${esc(d.title)}</h2>
    <p class="facts">${esc([yr(d.release_date),d.runtime?Math.floor(d.runtime/60)+'h '+d.runtime%60+'m':'',(d.genres||[]).map(g=>g.name).join(', '),d.vote_average?'TMDB '+d.vote_average.toFixed(1)+' ('+d.vote_count+' voti)':''].filter(Boolean).join(' · '))}</p>
@@ -689,8 +690,8 @@ async function openMovie(id){
     <div class="row" style="margin-top:10px"><button class="btn" data-wl="${id}">${S.watch[id]?'✓ In lista':'+ Da vedere'}</button>${r?`<button class="btn ghost" data-unrate="${id}">Rimuovi voto</button>`:`<button class="btn ghost" data-dismiss="${id}">Non mi interessa</button>`}${tr?`<a class="btn ghost" href="https://www.youtube.com/watch?v=${encodeURIComponent(tr.key)}" target="_blank" rel="noopener">▶ Trailer</a>`:''}</div></div>
    <div class="box"><h4>Dove vederlo in ${esc(REGIONS[S.settings.region]||S.settings.region)}</h4>
     ${pr?sec('In abbonamento',pr.flatrate)+sec('Gratis',[...(pr.free||[]),...(pr.ads||[])])+sec('Noleggio',pr.rent)+sec('Acquisto',pr.buy):'<p class="sub" style="margin:0">Al momento non risulta disponibile su nessuna piattaforma.</p>'}
-    ${pr?.link?`<p style="margin:8px 0 0;font-size:14px"><a href="${esc(pr.link)}" target="_blank" rel="noopener">Tutte le offerte (JustWatch su TMDB)</a> · bordo giallo = tue piattaforme</p>`:''}</div>
-   ${rel.length?`<h4 style="margin:18px 0 8px">Se ti piace questo</h4><div class="strip">${rel.map(m=>`<button data-open="${m.id}">${m.poster_path?`<img src="${img(m.poster_path,'w185')}" alt="" loading="lazy">`:'<div class="ni"></div>'}<span>${esc(m.title)}</span></button>`).join('')}</div>`:''}
+    ${/^https:\/\//.test(pr?.link||'')?`<p style="margin:8px 0 0;font-size:14px"><a href="${esc(pr.link)}" target="_blank" rel="noopener">Tutte le offerte (JustWatch su TMDB)</a> · bordo giallo = tue piattaforme</p>`:''}</div>
+   ${rel.length?`<h4 style="margin:18px 0 8px">Se ti piace questo</h4><div class="strip">${rel.map(m=>`<button data-open="${esc(m.id)}">${m.poster_path?`<img src="${img(m.poster_path,'w185')}" alt="" loading="lazy">`:'<div class="ni"></div>'}<span>${esc(m.title)}</span></button>`).join('')}</div>`:''}
   </div></div>`;
   const nt=$('#note');if(nt)nt.onchange=()=>{if(S.ratings[id]){S.ratings[id].note=nt.value.trim();save();toast('Nota salvata')}};
  }catch(e){md.innerHTML=`<button class="close" data-close aria-label="Chiudi">✕</button><p class="err" style="padding:40px 24px">${errMsg(e)}</p>`}

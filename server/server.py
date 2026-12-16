@@ -17,6 +17,7 @@ Cosa fa:
 Configurazione tramite variabili d'ambiente: vedi README.md o .env.example.
 """
 
+import base64
 import hashlib
 import hmac
 import json
@@ -470,6 +471,7 @@ class Static:
                 self.files["/" + name] = (MIME[ext], raw, gz, etag)
         if "/index.html" not in self.files:
             raise SystemExit("public/index.html mancante in %s" % root)
+        self.csp = page_csp(self.files["/index.html"][1])
 
     def get(self, path):
         if path == "/":
@@ -479,8 +481,20 @@ class Static:
 
 CSP = ("default-src 'self'; img-src 'self' data: https://image.tmdb.org; "
        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; "
-       "script-src 'self' 'unsafe-inline'; connect-src 'self'; manifest-src 'self'; "
+       "script-src 'self' %s; connect-src 'self'; manifest-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+INLINE_SCRIPT = re.compile(rb"<script>(.*?)</script>", re.S)
+
+
+def page_csp(html):
+    """CSP della pagina. Lo script in linea è autorizzato dalla sua impronta SHA-256:
+    i browser che la supportano ignorano allora 'unsafe-inline' (lasciato solo per
+    quelli molto vecchi), quindi un attributo onerror="…" iniettato non viene eseguito.
+    Il browser calcola l'impronta dopo aver convertito i fine riga CRLF in LF."""
+    text = html.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    srcs = ["'sha256-%s'" % base64.b64encode(hashlib.sha256(js).digest()).decode("ascii")
+            for js in INLINE_SCRIPT.findall(text)]
+    return CSP % " ".join(srcs + ["'unsafe-inline'"])
 
 
 # --------------------------------------------------------------------------
@@ -588,7 +602,7 @@ class Handler(BaseHTTPRequestHandler):
             ctype, raw, gz, etag = f
             hdr = {"ETag": etag, "Cache-Control": "no-cache" if name == "/index.html" else "public, max-age=86400"}
             if name == "/index.html":
-                hdr["Content-Security-Policy"] = CSP
+                hdr["Content-Security-Policy"] = APP.static.csp
             if self.headers.get("If-None-Match") == etag:
                 self.send_response(304)
                 for k, v in hdr.items():
