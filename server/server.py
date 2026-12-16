@@ -503,11 +503,55 @@ def page_csp(html):
 class Handler(BaseHTTPRequestHandler):
     server_version = "CineGusto/" + VERSION
     protocol_version = "HTTP/1.1"
+    # Una connessione ferma (telefono in standby, client lento) non tiene occupato un
+    # thread per sempre: dopo 60 secondi senza attività viene chiusa.
+    timeout = 60
 
     # --- utilità ---------------------------------------------------------
     def log_message(self, fmt, *args):
         if LOG_REQUESTS:
             log.info("%s %s", self.client_address[0], fmt % args)
+
+    def parse_request(self):
+        # per ogni richiesta: intestazioni della precedente (stessa connessione) non valgono
+        self.body_read = False
+        self.headers = None
+        return BaseHTTPRequestHandler.parse_request(self)
+
+    def body_length(self):
+        """Lunghezza del corpo se leggibile (da 0 a MAX_BODY), altrimenti None."""
+        if self.headers.get("Transfer-Encoding"):
+            return None
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return None
+        return n if 0 <= n <= MAX_BODY else None
+
+    def discard_body(self):
+        """Con il keep-alive un corpo non letto (richiesta rifiutata prima di leggerlo)
+        verrebbe preso per l'inizio della richiesta successiva. Lo si legge e scarta;
+        se è troppo grande o di lunghezza ignota si chiude la connessione dopo la
+        risposta. Restituisce True se la connessione va chiusa."""
+        if getattr(self, "body_read", True) or getattr(self, "headers", None) is None:
+            return False
+        self.body_read = True
+        n = self.body_length()
+        try:
+            while n:
+                chunk = self.rfile.read(min(n, 65536))
+                if not chunk:
+                    break
+                n -= len(chunk)
+        except OSError:
+            n = None
+        return n is None
+
+    def send_response(self, code, message=None):
+        must_close = self.discard_body()
+        BaseHTTPRequestHandler.send_response(self, code, message)
+        if must_close:
+            self.send_header("Connection", "close")
 
     def _common_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -552,13 +596,18 @@ class Handler(BaseHTTPRequestHandler):
         return self.client_address[0]
 
     def read_json_body(self):
-        try:
-            n = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            n = 0
-        if n <= 0 or n > MAX_BODY:
+        n = self.body_length()
+        if not n:
             raise ValueError("corpo assente o troppo grande")
-        return json.loads(self.rfile.read(n).decode("utf-8"))
+        self.body_read = True
+        raw = self.rfile.read(n)
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except RecursionError:
+            raise ValueError("JSON troppo annidato")
+        if not isinstance(body, dict):
+            raise ValueError("il corpo deve essere un oggetto JSON")
+        return body
 
     def cookie_header(self, value, max_age):
         parts = ["%s=%s" % (COOKIE_NAME, value), "Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=%d" % max_age]
