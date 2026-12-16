@@ -64,14 +64,42 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("cinegusto")
 
 
+def fsync_dir(path):
+    """Rende permanente sul disco anche la rinomina (voce della cartella)."""
+    if os.name != "posix":
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def atomic_write(path, data_bytes):
-    """Scrive su file temporaneo, fa fsync e lo rinomina: il file non resta mai a metà."""
+    """Scrive su file temporaneo, fa fsync e lo rinomina: il file non resta mai a metà.
+    Poi fa fsync della cartella, perché dopo un'interruzione di corrente la rinomina
+    potrebbe non risultare. Se la scrittura fallisce il file temporaneo viene tolto."""
     tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(data_bytes)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    done = False
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data_bytes)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        done = True
+    finally:
+        if not done:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    fsync_dir(os.path.dirname(path))
 
 
 def aside_name(path):
@@ -210,11 +238,12 @@ class Store:
                 self.dirty = False
             try:
                 atomic_write(self.path, data)
-                self._daily_backup()
             except OSError as e:
                 log.error("Salvataggio non riuscito: %s", e)
                 with self.lock:
                     self.dirty = True
+                return
+            self._daily_backup(data)
 
     def close(self):
         """Arresto: da qui in poi le modifiche sono rifiutate (il client le tiene in
@@ -223,17 +252,25 @@ class Store:
             self.closed = True
         self.flush()
 
-    def _daily_backup(self):
+    def _daily_backup(self, data):
+        """Primo salvataggio del giorno: copia in backups/ (scrittura atomica degli stessi
+        dati appena salvati, così un disco pieno non lascia un backup a metà). Un errore
+        qui non tocca state.json, già salvato: si riprova al salvataggio successivo."""
         name = time.strftime("state-%Y-%m-%d.json")
         dest = os.path.join(self.backup_dir, name)
-        if not os.path.exists(dest):
-            shutil.copyfile(self.path, dest)
+        if os.path.exists(dest):
+            return
+        try:
+            atomic_write(dest, data)
             files = sorted(f for f in os.listdir(self.backup_dir) if f.startswith("state-") and f.endswith(".json"))
-            for old in files[:-BACKUP_KEEP] if BACKUP_KEEP > 0 else []:
-                try:
-                    os.remove(os.path.join(self.backup_dir, old))
-                except OSError:
-                    pass
+        except OSError as e:
+            log.error("Backup giornaliero non riuscito: %s", e)
+            return
+        for old in files[:-BACKUP_KEEP] if BACKUP_KEEP > 0 else []:
+            try:
+                os.remove(os.path.join(self.backup_dir, old))
+            except OSError:
+                pass
 
 
 # --------------------------------------------------------------------------
