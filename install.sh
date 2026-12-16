@@ -20,14 +20,17 @@ done
 
 echo "== Raspberry: $(tr -d '\0' 2>/dev/null < /proc/device-tree/model || echo sconosciuto) ($(uname -m))"
 
-if ! command -v python3 >/dev/null 2>&1; then
+# Si controlla lo stesso Python che usa il servizio (ExecStart=/usr/bin/python3),
+# non quello che capita per primo nel PATH
+PY=/usr/bin/python3
+if [ ! -x "$PY" ]; then
   echo "== Installo Python 3 (sul Pi 1 può richiedere qualche minuto)…"
   apt-get update && apt-get install -y python3
 fi
-if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)'; then
-  echo "Serve Python 3.7 o più recente (trovato: $(python3 --version))"; exit 1
+if ! "$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)'; then
+  echo "Serve Python 3.7 o più recente in $PY (trovato: $("$PY" --version))"; exit 1
 fi
-echo "== $(python3 --version)"
+echo "== $("$PY" --version)"
 
 # I file passati da Windows possono avere fine riga CRLF: li converto
 for f in "$SRC/.env" "$SRC/.env.example" "$SRC/deploy/cinegusto.service"; do
@@ -37,8 +40,25 @@ done
 echo "== Copio i file in $DEST…"
 mkdir -p "$DEST/data"
 if [ "$SRC" != "$DEST" ]; then
-  rm -rf "$DEST/server" "$DEST/public"
-  cp -r "$SRC/server" "$SRC/public" "$DEST/"
+  # Prima la copia completa in una cartella temporanea, poi la sostituzione con
+  # rinomine: un errore a metà copia (disco pieno, connessione SSH persa) lascia
+  # intatta la versione installata.
+  rm -rf "$DEST"/.aggiornamento.*          # resti di un aggiornamento interrotto
+  NEW="$(mktemp -d "$DEST/.aggiornamento.XXXXXX")"
+  ripristina() {                           # errore o interruzione: torna alla versione installata
+    for d in server public; do
+      if [ ! -d "$DEST/$d" ] && [ -d "$NEW/$d.vecchia" ]; then mv "$NEW/$d.vecchia" "$DEST/$d"; fi
+    done
+    rm -rf "$NEW"
+  }
+  trap ripristina EXIT
+  cp -r "$SRC/server" "$SRC/public" "$NEW/"
+  for d in server public; do
+    if [ -d "$DEST/$d" ]; then mv "$DEST/$d" "$NEW/$d.vecchia"; fi
+    mv "$NEW/$d" "$DEST/$d"
+  done
+  trap - EXIT
+  rm -rf "$NEW"
   cp "$SRC/.env.example" "$DEST/.env.example"
   [ -f "$SRC/README.md" ] && cp "$SRC/README.md" "$DEST/README.md"
 fi
@@ -68,13 +88,19 @@ systemctl daemon-reload
 systemctl enable cinegusto >/dev/null 2>&1
 systemctl restart cinegusto
 
+# Valore di una variabile di .env ("" se manca: con set -e e pipefail un grep senza
+# risultati farebbe uscire lo script in silenzio)
+env_val() { grep -E "^$1=" "$DEST/.env" | tail -1 | cut -d= -f2- | tr -d '[:space:]' || true; }
+PORT_VAL="$(env_val PORT)"; PORT_VAL="${PORT_VAL:-8080}"
+HOST_VAL="$(env_val HOST)"   # con un HOST specifico il server non risponde su 127.0.0.1
+case "$HOST_VAL" in ""|0.0.0.0) CHECK_HOST=127.0.0.1; SHOW_HOST="" ;; *) CHECK_HOST="$HOST_VAL"; SHOW_HOST="$HOST_VAL" ;; esac
+
 # Sul Pi 1 Python impiega qualche secondo a partire
-PORT_VAL="$(grep -E '^PORT=' "$DEST/.env" | tail -1 | cut -d= -f2)"; PORT_VAL="${PORT_VAL:-8080}"
 printf "== Attendo l'avvio"
 for i in $(seq 1 30); do
-  if python3 -c "import urllib.request,sys;urllib.request.urlopen('http://127.0.0.1:$PORT_VAL/api/health',timeout=2)" 2>/dev/null; then
+  if "$PY" -c "import urllib.request,sys;urllib.request.urlopen('http://$CHECK_HOST:$PORT_VAL/api/health',timeout=2)" 2>/dev/null; then
     echo " ok"
-    IP="$(hostname -I | awk '{print $1}')"
+    IP="${SHOW_HOST:-$(hostname -I | awk '{print $1}')}"
     echo
     echo "CineGusto è attivo. Aprilo da un dispositivo della tua rete:  http://${IP}:${PORT_VAL}"
     exit 0
