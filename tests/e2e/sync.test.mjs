@@ -82,6 +82,27 @@ describe('sincronizzazione', { skip }, () => {
     } finally { await p.close(); await s.stop(); }
   });
 
+  test('memoria del browser piena: avviso e nessuna copia vecchia della coda che annullerebbe modifiche più recenti', async () => {
+    const s = await startStack();
+    const p = await openApp(browser, s);
+    try {
+      const id = await firstCardId(p);
+      // riempie localStorage lasciando circa 300 KB liberi
+      await p.eval("(()=>{let lo=0,hi=12e6;while(hi-lo>10000){const m=(lo+hi)>>1;try{localStorage.setItem('riempitivo','x'.repeat(m));lo=m}catch(e){hi=m}}localStorage.setItem('riempitivo','x'.repeat(Math.max(0,lo-300000)));return lo})()");
+      await p.setOffline(true);
+      await p.click(`.card[data-id="${id}"] .stars button[data-star="5"]`);
+      await until(async () => p.eval(`(localStorage.getItem('cinegusto_queue')||'').includes('"k":"${id}"')`), 5000, 'voto in coda');
+      await p.eval("location.hash='#impostazioni';true");
+      await p.waitFor("document.getElementById('imp')", 5000, 'impostazioni');
+      await p.setFile('#importFile', backupFile({ ratings: manyRatings(300) })); // circa 1,4 MB: la coda non entra più
+      await p.waitFor("/memoria/i.test(document.getElementById('toast').textContent)", 5000, 'avviso di memoria piena');
+      assert.equal(await p.eval("localStorage.getItem('cinegusto_queue')"), null, 'la copia vecchia della coda (solo il primo voto) non deve restare');
+      await p.setOffline(false);
+      await until(async () => Object.keys((await s.api.state()).ratings).length === 301, 20000, 'tutto sincronizzato al ritorno della rete');
+      await until(async () => p.eval("localStorage.getItem('cinegusto_queue')==='[]'"), 5000, 'coda di nuovo salvata');
+    } finally { await p.close(); await s.stop(); }
+  });
+
   test('un voto dato mentre arriva un aggiornamento dal server non va perso', async () => {
     const s = await startStack();
     const p = await openApp(browser, s);

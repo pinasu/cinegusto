@@ -246,7 +246,15 @@ function diff(){const ops=[];
  for(const c of SYNC){const cur=S[c],old=SNAP[c]||{};for(const k in cur){if(JSON.stringify(cur[k])!==old[k])ops.push({c,k:String(k),v:cur[k]})}for(const k in old)if(!(k in cur))ops.push({c,k,v:null})}
  for(const k of SETK){if(JSON.stringify(S.settings[k])!==SNAP.settings[k])ops.push({c:'settings',k,v:S.settings[k]??null})}
  return ops}
-const persistQ=()=>{try{localStorage.setItem('cinegusto_queue',JSON.stringify(QUEUE))}catch(e){}};
+// La coda deve sopravvivere alla chiusura della pagina. Se il browser non ha più spazio si
+// libera la cache dei consigli e si riprova; se ancora non basta si toglie la copia salvata
+// (sarebbe vecchia: rimandarla dopo annullerebbe modifiche più recenti) e si avvisa.
+let qFull=false;
+function persistQ(){const q=JSON.stringify(QUEUE);
+ for(const free of[false,true]){try{if(free)localStorage.removeItem('cinegusto_recs');localStorage.setItem('cinegusto_queue',q);qFull=false;return true}catch(e){}}
+ try{localStorage.removeItem('cinegusto_queue')}catch(e){}
+ if(!qFull){qFull=true;toast('Memoria del browser piena: tieni aperta l’app finché le modifiche non sono sincronizzate')}
+ return false}
 // Le modifiche (differenze rispetto all'ultima istantanea) entrano in coda: subito con
 // commit(), oppure 250 ms dopo l'ultima con save()
 function commit(){clearTimeout(saveT);saveT=null;
