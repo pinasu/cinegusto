@@ -432,7 +432,8 @@ function fillProviders(root=document){
 const loading=t=>`<div class="load"><div class="spin"></div>${esc(t)}</div>`;
 
 /* ---------- PER TE ---------- */
-let recFilter=0,recBusy=false;
+let recFilter=0,recBusy=false,recAgain=false;
+const recSig=()=>Object.values(S.ratings).map(r=>r.id+':'+r.stars).sort().join()+'|'+S.settings.providers.join()+S.settings.onlyMine+S.settings.region;
 async function viewHome(v){
  if(!SV.hasKey){location.hash='impostazioni';return}
  const L=liked();
@@ -443,10 +444,18 @@ async function viewHome(v){
  $('#onlyMine').onchange=e=>{S.settings.onlyMine=e.target.checked;S.recs=null;save();viewHome(v)};
  $('#refresh').onclick=()=>{S.recs=null;viewHome(v)};
  try{
-  const sig=Object.values(S.ratings).map(r=>r.id+':'+r.stars).sort().join()+'|'+S.settings.providers.join()+S.settings.onlyMine+S.settings.region;
-  if(!S.recs||S.recs.sig!==sig||Date.now()-S.recs.t>864e5){if(recBusy)return;recBusy=true;try{S.recs={sig,t:Date.now(),list:await buildRecs()};save()}finally{recBusy=false}}
+  const sig=recSig();
+  if(!S.recs||S.recs.sig!==sig||Date.now()-S.recs.t>864e5){
+   // un calcolo alla volta; se nel frattempo cambiano voti o filtri (o si chiede di
+   // aggiornare) il risultato non vale più: si ricalcola con le impostazioni nuove
+   if(recBusy){recAgain=true;return}
+   recBusy=true;recAgain=false;let list;
+   try{list=await buildRecs()}finally{recBusy=false}
+   if(recAgain||recSig()!==sig){recAgain=false;if(cur==='per-te')viewHome($('#view'));return}
+   S.recs={sig,t:Date.now(),list};save();
+  }
   drawRecs();
- }catch(e){$('#recOut').innerHTML=`<p class="err">${errMsg(e)}</p>`}
+ }catch(e){recAgain=false;const o=$('#recOut');if(o)o.innerHTML=`<p class="err">${errMsg(e)}</p>`}
 }
 function drawRecs(){
  const out=$('#recOut');if(!out)return;
@@ -486,19 +495,24 @@ async function buildRecs(){
  return arr.map(c=>{const w=c.why.sort((a,b)=>b[0]-a[0]).map(x=>x[1]).filter((x,i,a)=>a.indexOf(x)===i).slice(0,2);
   return{...c.m,score:c.score,avail:use?true:false,why:w.length?('Perché ti è piaciuto '+w.join(' e ')):(c.alt||'In linea con i tuoi generi preferiti')}});
 }
+let obSeq=0,obList=null;
 async function onboarding(v,n){
- v.innerHTML=`<h1>Iniziamo dai tuoi gusti</h1><p class="sub">Dai un voto ad almeno 3 film che ti sono piaciuti (4 o 5 stelle) e preparo i consigli. Hai ${n} su 3. Puoi anche cercarne uno preciso.</p>
+ v.innerHTML=`<h1>Iniziamo dai tuoi gusti</h1><p class="sub">Dai un voto ad almeno 3 film che ti sono piaciuti (4 o 5 stelle) e preparo i consigli. Hai <span id="obn">${n}</span> su 3. Puoi anche cercarne uno preciso.</p>
  <div class="ac" style="max-width:560px;margin-bottom:20px"><input type="search" id="obq" placeholder="Cerca un film che hai visto…" autocomplete="off"></div>
  <div id="obOut">${loading('Carico film famosi…')}</div>`;
  const q=$('#obq');let t;
- q.oninput=()=>{clearTimeout(t);t=setTimeout(async()=>{const s=q.value.trim();if(!s)return loadPop();try{const r=await api('/search/movie',{query:s});remember(r.results);drawOb(r.results.map(m=>META[m.id]))}catch(e){$('#obOut').innerHTML=`<p class="err">${errMsg(e)}</p>`}},350)};
- const drawOb=l=>{$('#obOut').innerHTML=`<div class="cards">${l.map(m=>card(m,{rateMode:true})).join('')}</div>`};
- async function loadPop(){try{const ps=await Promise.all([1,2].map(p=>api('/discover/movie',{sort_by:'vote_count.desc',page:p})));const l=ps.flatMap(r=>r.results);remember(l);drawOb(l.map(m=>META[m.id]))}catch(e){$('#obOut').innerHTML=`<p class="err">${errMsg(e)}</p>`}}
- loadPop();
+ // ogni richiesta ha un numero: la risposta di una ricerca già superata viene ignorata
+ const show=(my,l)=>{if(my===obSeq){obList=l;drawOb()}};
+ const fail=(my,e)=>{const o=$('#obOut');if(my===obSeq&&o)o.innerHTML=`<p class="err">${errMsg(e)}</p>`};
+ q.oninput=()=>{clearTimeout(t);const my=++obSeq;t=setTimeout(async()=>{const s=q.value.trim();if(!s)return loadPop(my);try{const r=await api('/search/movie',{query:s});remember(r.results);show(my,r.results.map(m=>META[m.id]))}catch(e){fail(my,e)}},350)};
+ async function loadPop(my){try{const ps=await Promise.all([1,2].map(p=>api('/discover/movie',{sort_by:'vote_count.desc',page:p})));const l=ps.flatMap(r=>r.results);remember(l);show(my,l.map(m=>META[m.id]))}catch(e){fail(my,e)}}
+ obList=null;loadPop(++obSeq);
 }
+function drawOb(){const o=$('#obOut');if(o&&obList)o.innerHTML=`<div class="cards">${obList.map(m=>card(m,{rateMode:true})).join('')}</div>`;const c=$('#obn');if(c)c.textContent=liked().length}
 
 /* ---------- ESPLORA ---------- */
 const EX={q:'',g:[],kw:[],from:'',to:'',min:0,sort:'affinity',mine:true,hideSeen:true,page:1,results:[],more:false};
+let exSeq=0,kwSeq=0,preSeq=0;
 async function viewExplore(v){
  if(!SV.hasKey){location.hash='impostazioni';return}
  v.innerHTML=`<h1>Esplora</h1><p class="sub">Cerca per titolo, oppure combina generi, temi e periodo. I risultati mostrano sempre l'affinità con i film che hai amato.</p>
@@ -522,13 +536,13 @@ async function viewExplore(v){
  drawKw();
  $('#exmin').oninput=e=>{EX.min=+e.target.value;$('#exminv').textContent=EX.min||'qualsiasi'};
  $('#exg').onclick=e=>{const b=e.target.closest('[data-g]');if(!b)return;const g=+b.dataset.g;EX.g=EX.g.includes(g)?EX.g.filter(x=>x!==g):[...EX.g,g];b.classList.toggle('on')};
- $('#presets').onclick=async e=>{const b=e.target.closest('[data-preset]');if(!b)return;const p=PRESETS[b.dataset.preset];
+ $('#presets').onclick=async e=>{const b=e.target.closest('[data-preset]');if(!b)return;const p=PRESETS[b.dataset.preset];const my=++preSeq;
   Object.assign(EX,{q:'',g:[...p.g],kw:[],from:'',to:p.to||'',min:p.min||0,sort:p.sort||'affinity'});
-  for(const k of p.kw){try{const r=await api('/search/keyword',{query:k,language:''});const hit=r.results.find(x=>x.name.toLowerCase()===k)||r.results[0];if(hit)EX.kw.push({id:hit.id,name:hit.name})}catch(e){}}
-  viewExplore(v).then(()=>runExplore(true))};
+  for(const k of p.kw){try{const r=await api('/search/keyword',{query:k,language:''});if(my!==preSeq)return;const hit=r.results.find(x=>x.name.toLowerCase()===k)||r.results[0];if(hit)EX.kw.push({id:hit.id,name:hit.name})}catch(e){}}
+  if(my===preSeq&&cur==='esplora')viewExplore(v).then(()=>runExplore(true))};
  const kq=$('#kwq');let kt;
- kq.oninput=()=>{clearTimeout(kt);kt=setTimeout(async()=>{const s=kq.value.trim();const l=$('#kwl');if(s.length<2){l.hidden=true;return}
-  try{const r=await api('/search/keyword',{query:s,language:''});l.innerHTML=r.results.slice(0,7).map(x=>`<button data-kw="${esc(x.id)}" data-n="${esc(x.name)}">${esc(x.name)}</button>`).join('')||'<button disabled>Nessun tema trovato</button>';l.hidden=false}catch(e){}},300)};
+ kq.oninput=()=>{clearTimeout(kt);const my=++kwSeq;kt=setTimeout(async()=>{const s=kq.value.trim();const l=$('#kwl');if(s.length<2){l.hidden=true;return}
+  try{const r=await api('/search/keyword',{query:s,language:''});if(my!==kwSeq)return;l.innerHTML=r.results.slice(0,7).map(x=>`<button data-kw="${esc(x.id)}" data-n="${esc(x.name)}">${esc(x.name)}</button>`).join('')||'<button disabled>Nessun tema trovato</button>';l.hidden=false}catch(e){}},300)};
  $('#kwl').onclick=e=>{const b=e.target.closest('[data-kw]');if(!b)return;if(!EX.kw.some(k=>k.id==b.dataset.kw))EX.kw.push({id:+b.dataset.kw,name:b.dataset.n});kq.value='';$('#kwl').hidden=true;drawKw()};
  $('#exreset').onclick=()=>{Object.assign(EX,{q:'',g:[],kw:[],from:'',to:'',min:0,sort:'affinity',results:[]});viewExplore(v)};
  $('#exgo').onclick=()=>runExplore(true);
@@ -537,8 +551,10 @@ async function viewExplore(v){
 }
 function drawKw(){const c=$('#kwc');if(c)c.innerHTML=EX.kw.map(k=>`<button class="chip kw on" data-rmkw="${esc(k.id)}">${esc(k.name)} ✕</button>`).join('')}
 async function runExplore(reset){
+ if(!$('#exq'))return;
  EX.q=$('#exq').value.trim();EX.from=$('#exfrom').value;EX.to=$('#exto').value;EX.sort=$('#exsort').value;EX.mine=$('#exmine').checked;EX.hideSeen=$('#exseen').checked;
  if(reset){EX.page=1;EX.results=[]}
+ const my=++exSeq; // solo l'ultima ricerca avviata può mostrare i risultati
  const out=$('#exOut');if(reset)out.innerHTML=loading('Cerco…');
  const prov=S.settings.providers.join('|');const use=EX.mine&&prov;
  try{
@@ -549,17 +565,24 @@ async function runExplore(reset){
   }else{
    const base={with_genres:EX.g.join(','),with_keywords:EX.kw.map(k=>k.id).join('|'),'primary_release_date.gte':EX.from?EX.from+'-01-01':'','primary_release_date.lte':EX.to?EX.to+'-12-31':'',
     'vote_average.gte':EX.min||'','vote_count.gte':EX.min?100:30,watch_region:S.settings.region,with_watch_providers:use?prov:'',with_watch_monetization_types:use?'flatrate|free|ads':''};
-   if(EX.sort==='affinity'){const pages=[EX.page*3-2,EX.page*3-1,EX.page*3];const rs=await Promise.all(pages.map(p=>api('/discover/movie',{...base,sort_by:'popularity.desc',page:p}).catch(()=>null)));
-    res=rs.filter(Boolean).flatMap(r=>r.results);more=rs[0]&&rs[0].total_pages>EX.page*3}
+   if(EX.sort==='affinity'){const pages=[EX.page*3-2,EX.page*3-1,EX.page*3];let err=null;const rs=await Promise.all(pages.map(p=>api('/discover/movie',{...base,sort_by:'popularity.desc',page:p}).catch(e=>{err=err||e;return null})));
+    const okr=rs.filter(Boolean);if(!okr.length)throw err; // tutte le pagine fallite: è un errore, non "nessun film"
+    res=okr.flatMap(r=>r.results);more=okr[0].total_pages>EX.page*3}
    else{const r=await api('/discover/movie',{...base,sort_by:EX.sort,page:EX.page});res=r.results;more=r.page<r.total_pages}
   }
+  if(my!==exSeq)return;
   remember(res);
   const P=profile();
   let list=res.map(m=>({...META[m.id],score:affinity(META[m.id],P)}));
   if(EX.sort==='affinity')list.sort((a,b)=>b.score-a.score);
   const seen=new Set(EX.results.map(x=>x.id));list=list.filter(x=>!seen.has(x.id));
   EX.results.push(...list);EX.more=more;drawExplore();
- }catch(e){out.innerHTML=`<p class="err">${errMsg(e)}</p>`}
+ }catch(e){
+  if(my!==exSeq)return;
+  if(reset||!EX.results.length){out.innerHTML=`<p class="err">${errMsg(e)}</p>`;return}
+  // "Mostra altri" non riuscito: i risultati restano e si può riprovare la stessa pagina
+  EX.page--;drawExplore();const o=$('#exOut');if(o)o.insertAdjacentHTML('beforeend',`<p class="err" style="text-align:center">${errMsg(e)}</p>`);
+ }
 }
 function drawExplore(){
  const out=$('#exOut');if(!out)return;
@@ -724,11 +747,13 @@ function drawProv(){
 }
 
 /* ---------- SCHEDA FILM ---------- */
+let movieSeq=0;
 async function openMovie(id){
+ const my=++movieSeq; // se nel frattempo si apre un altro film o si chiude, questa risposta non conta
  const ov=$('#ov'),md=$('#modal');ov.classList.add('on');document.body.style.overflow='hidden';
  md.innerHTML=`<button class="close" data-close aria-label="Chiudi">✕</button><div style="padding:40px 24px">${loading('Apro la scheda…')}</div>`;
  try{
-  const d=await details(id);const r=S.ratings[id];const s=mineSet();
+  const d=await details(id);if(my!==movieSeq)return;const r=S.ratings[id];const s=mineSet();
   const pr=d['watch/providers']?.results?.[S.settings.region];
   const dir=(d.credits?.crew||[]).filter(c=>c.job==='Director').map(c=>c.name);
   const cast=(d.credits?.cast||[]).slice(0,8).map(c=>c.name);
@@ -754,9 +779,9 @@ async function openMovie(id){
    ${rel.length?`<h4 style="margin:18px 0 8px">Se ti piace questo</h4><div class="strip">${rel.map(m=>`<button data-open="${esc(m.id)}">${m.poster_path?`<img src="${img(m.poster_path,'w185')}" alt="" loading="lazy">`:'<div class="ni"></div>'}<span>${esc(m.title)}</span></button>`).join('')}</div>`:''}
   </div></div>`;
   const nt=$('#note');if(nt)nt.onchange=()=>{if(S.ratings[id]){S.ratings[id].note=nt.value.trim();save();toast('Nota salvata')}};
- }catch(e){md.innerHTML=`<button class="close" data-close aria-label="Chiudi">✕</button><p class="err" style="padding:40px 24px">${errMsg(e)}</p>`}
+ }catch(e){if(my===movieSeq)md.innerHTML=`<button class="close" data-close aria-label="Chiudi">✕</button><p class="err" style="padding:40px 24px">${errMsg(e)}</p>`}
 }
-function closeMovie(){$('#ov').classList.remove('on');document.body.style.overflow='';render(true)}
+function closeMovie(){movieSeq++;$('#ov').classList.remove('on');document.body.style.overflow='';render(true)}
 
 /* ---------- eventi globali ---------- */
 document.addEventListener('click',e=>{
@@ -780,7 +805,7 @@ let cur='';
 function render(soft){
  let h=location.hash.slice(1);if(!VIEWS[h])h=SV.hasKey?'per-te':'impostazioni';
  document.querySelectorAll('#tabs a').forEach(a=>a.classList.toggle('on',a.dataset.v===h));
- if(soft&&h===cur){ if(h==='per-te'&&S.recs)return drawRecs(); if(h==='esplora')return drawExplore(); if(h==='impostazioni')return; }
+ if(soft&&h===cur){ if(h==='per-te'&&S.recs)return drawRecs(); if(h==='per-te'&&$('#obOut')&&obList&&liked().length<3)return drawOb(); if(h==='esplora')return drawExplore(); if(h==='impostazioni')return; }
  if(h!==cur)window.scrollTo(0,0);
  cur=h;VIEWS[h]($('#view'));
 }
