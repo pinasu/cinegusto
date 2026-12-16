@@ -46,6 +46,8 @@ cinegusto/
 │   └── favicon.svg, icon-*.png, apple-touch-icon.png
 ├── deploy/
 │   └── cinegusto.service      definizione del servizio systemd
+├── tests/                     test automatici: servono solo sul PC (vedi AUDIT_REPORT.md)
+├── AUDIT_REPORT.md            rapporto dell'ultima revisione del codice
 └── data/                      vuota: i dati veri vivono in /opt/cinegusto/data
 ```
 
@@ -139,9 +141,9 @@ Lo script, passo per passo:
 1. si corregge da solo se è arrivato da Windows con fine riga CRLF;
 2. controlla di girare con `sudo`, che l'utente `dietpi` esista (puoi indicarne un altro: `sudo bash install.sh mioutente`) e che il pacchetto sia completo;
 3. mostra modello del Raspberry e architettura;
-4. installa `python3` con apt se manca (sul Pi 1 ci vuole qualche minuto) e verifica che la versione sia almeno la 3.7;
+4. installa `python3` con apt se manca (sul Pi 1 ci vuole qualche minuto) e verifica che `/usr/bin/python3`, quello usato dal servizio, sia almeno la versione 3.7;
 5. converte i fine riga di `.env`, `.env.example` e del file del servizio;
-6. copia `server/`, `public/`, `README.md` e `.env.example` in **`/opt/cinegusto`**;
+6. copia `server/`, `public/`, `README.md` e `.env.example` in **`/opt/cinegusto`** (prima in una cartella temporanea: se la copia si interrompe, resta la versione già installata);
 7. imposta la configurazione:
    - se esiste già `/opt/cinegusto/.env` **la lascia com'è** (è il caso di un aggiornamento);
    - altrimenti copia il tuo `.env`;
@@ -149,7 +151,7 @@ Lo script, passo per passo:
    - e avvisa se la password è ancora `cambiami`;
 8. assegna `data/` all'utente `dietpi` e rende `.env` leggibile solo dal servizio;
 9. installa `/etc/systemd/system/cinegusto.service`, lo abilita all'avvio e lo (ri)avvia;
-10. aspetta fino a 30 secondi che il server risponda e ti stampa l'indirizzo da aprire, per esempio `http://192.168.1.50:8080`.
+10. aspetta fino a 30 secondi che il server risponda (sulla porta `PORT` e, se l'hai impostato, sull'indirizzo `HOST` di `.env`) e ti stampa l'indirizzo da aprire, per esempio `http://192.168.1.50:8080`.
 
 Se va tutto bene, l'ultima riga è:
 
@@ -257,7 +259,7 @@ Il ritratto dei tuoi gusti:
 - **Esci da questo dispositivo**, se è attiva la password.
 
 ### Sincronizzazione tra dispositivi
-Ogni modifica (un voto, un film in lista, una piattaforma) viene inviata subito al Raspberry. Quando torni su una scheda del browser aperta da tempo, l'app scarica gli ultimi dati. Se il Raspberry non risponde, in alto compare **"Non sincronizzato"**: le modifiche restano in coda sul dispositivo e vengono inviate appena torna raggiungibile, anche dopo aver chiuso il browser.
+Ogni modifica (un voto, un film in lista, una piattaforma) viene inviata subito al Raspberry. Quando torni su una scheda del browser aperta da tempo, l'app scarica gli ultimi dati. Se il Raspberry non risponde, in alto compare **"Non sincronizzato"**: le modifiche restano in coda sul dispositivo e vengono inviate appena torna raggiungibile, anche dopo aver chiuso il browser. Se il Raspberry rifiuta una modifica perché non valida, l'app la scarta e lo dice; tutte le altre vengono salvate.
 
 ---
 
@@ -273,12 +275,12 @@ Il motore combina tre segnali. Prima traduce ogni voto in un **peso**:
 | ★★ | −0,9 | non mi è piaciuto: allontana i simili |
 | ★ | −1,7 | da evitare |
 
-**1. Film "semi" (filtraggio collaborativo di TMDB).** Quando voti un film, il server scarica da TMDB i suoi film *consigliati* (basati sul comportamento di milioni di utenti) e quelli *simili* (stessi generi e parole chiave). Questi elenchi vengono salvati insieme al voto, così il calcolo successivo non deve rifare le richieste. Ogni film candidato accumula punti: `peso del tuo voto × (1 − posizione/28)` se viene dai consigliati, e lo stesso con un fattore 0,55 se viene dai simili. Un film consigliato da tanti film che hai amato sale in cima; uno legato a film che hai odiato scende.
+**1. Film "semi" (filtraggio collaborativo di TMDB).** Quando voti un film, l'app scarica da TMDB (tramite il Raspberry) i suoi film *consigliati* (basati sul comportamento di milioni di utenti) e quelli *simili* (stessi generi e parole chiave). Questi elenchi vengono salvati insieme al voto, così il calcolo successivo non deve rifare le richieste. Ogni film candidato accumula punti: `peso del tuo voto × (1 − posizione/28)` se viene dai consigliati, `0,55 × peso del tuo voto × (1 − posizione/20)` se viene dai simili. Un film consigliato da tanti film che hai amato sale in cima; uno legato a film che hai odiato scende.
 
 **2. Profilo dei gusti (filtraggio basato sul contenuto).** Dai tuoi voti l'app costruisce un profilo pesato di **generi**, **parole chiave/temi**, **registi** e **attori**. Ogni candidato riceve un'**affinità**:
-- generi: media dei pesi normalizzati dei suoi generi, divisa per √(numero di generi), così un film non vince solo perché ha tanti generi;
+- generi: somma dei pesi normalizzati dei suoi generi, divisa per √(numero di generi), così un film non vince solo perché ha tanti generi;
 - se la scheda completa del film è già in memoria: bonus per i temi (0,12 × peso) e per il regista (0,5 × peso);
-- qualità: `(voto TMDB − 6,5) × 0,3` se il film ha almeno 80 voti, altrimenti una piccola penalità per i film poco votati.
+- qualità: `(voto TMDB − 6,5) × 0,3` se il film ha più di 80 voti, altrimenti una piccola penalità (−0,2) per i film poco votati.
 
 **3. Esplorazione mirata.** Per non restare chiuso nei "film simili ai simili", il motore interroga anche TMDB Discover per i tuoi **3 generi preferiti** e i tuoi **2 temi più forti**, già filtrati sulle tue piattaforme, e aggiunge i risultati con un piccolo punteggio di partenza.
 
@@ -315,40 +317,44 @@ Il motore combina tre segnali. Prima traduce ogni voto in un **peso**:
 - **`ThreadingHTTPServer`**: ogni richiesta ha un suo thread. Così più dispositivi, e i loghi che si caricano in parallelo, non si bloccano a vicenda. La maggior parte del tempo è attesa di rete verso TMDB, quindi anche un solo core basta.
 
 ### Perché il server fa da proxy verso TMDB
-1. **La chiave resta segreta**: il browser chiama `/api/tmdb/...` sul Raspberry, ed è il server ad aggiungere la chiave (in query per la v3, in `Authorization: Bearer` per il token v4). La chiave non compare mai nel codice della pagina, nella cronologia o negli strumenti per sviluppatori.
-2. **Cache condivisa**: le risposte restano in memoria (LRU con tetto in MB). Durata: 1 ora per le ricerche, 6 ore per le schede dei film e la disponibilità, 24 ore per l'elenco delle piattaforme. Se apri l'app da un secondo dispositivo, molte risposte sono già pronte.
-3. **Lista bianca**: il proxy inoltra **solo** gli endpoint di cui l'app ha bisogno (`movie/{id}` e sottorisorse, `search/movie|keyword`, `discover/movie`, `watch/providers/movie`, `genre/movie/list`, `configuration`). Tutto il resto riceve 404, quindi il Raspberry non diventa un proxy aperto.
-4. **Gestione errori**: se TMDB risponde 429 (troppe richieste) il server ritenta con attesa crescente, e se la rete cade ritenta una volta. Gli errori vengono tradotti in codici chiari (`tmdb_401`, `tmdb_unreachable`, `nokey`) che l'app mostra in italiano.
+1. **La chiave resta segreta**: il browser chiama `/api/tmdb/...` sul Raspberry, ed è il server ad aggiungere la chiave (in query per la v3, in `Authorization: Bearer` per il token v4). La chiave non compare mai nel codice della pagina, nella cronologia, negli strumenti per sviluppatori o nei log del server.
+2. **Cache condivisa**: le risposte restano in memoria (LRU con tetto in MB). Durata: 1 ora per le ricerche, 6 ore per le schede dei film e la disponibilità, 24 ore per l'elenco delle piattaforme. Se apri l'app da un secondo dispositivo, molte risposte sono già pronte. Le risposte arrivano da TMDB compresse (gzip) e restano compresse in cache e verso il browser: meno traffico e più risposte nei 16 MB.
+3. **Lista bianca**: il proxy inoltra **solo** gli endpoint di cui l'app ha bisogno (`movie/{id}` e sottorisorse, `search/movie|keyword`, `discover/movie`, `watch/providers/movie`, `genre/movie/list`, `configuration`). Anche le sottorisorse chieste insieme alla scheda (`append_to_response`) devono essere in lista. Tutto il resto riceve 404, quindi il Raspberry non diventa un proxy aperto.
+4. **Gestione errori**: se TMDB risponde 429 (troppe richieste) il server ritenta con attesa crescente, e se la rete cade ritenta una volta. Gli errori vengono tradotti in codici chiari (`tmdb_401`, `tmdb_unreachable`, `tmdb_config`, `nokey`) che l'app mostra in italiano.
 5. **Le immagini** (locandine e loghi) invece arrivano direttamente da `image.tmdb.org`, la rete di distribuzione di TMDB: passarle dal Raspberry lo rallenterebbe senza alcun vantaggio.
 
 ### Come vengono salvati i dati
 - **`data/state.json`** contiene tutto lo stato: `ratings` (voti, note e dati per i consigli), `watch` (da vedere), `dismissed` (scartati), `settings` (paese, piattaforme, filtro) e `rev` (numero di revisione).
-- **Modifiche granulari**: i dispositivi non inviano mai tutto lo stato, ma solo operazioni del tipo "imposta `ratings/27205` = …" oppure "elimina `watch/603`" (endpoint `/api/ops`). Così due dispositivi che modificano cose diverse non si cancellano a vicenda le modifiche. Il server valida tutte le operazioni prima di applicarne una: un pacchetto con un errore viene rifiutato per intero.
-- **Scrittura differita e atomica**: le modifiche vengono applicate subito in memoria e scritte su disco al massimo ogni 3 secondi (il file viene riscritto una volta sola anche se arrivano 50 modifiche), il che fa bene alla scheda SD. La scrittura avviene su un file temporaneo, con `fsync` e poi rinomina: se manca la corrente a metà, il file non resta mai danneggiato. Allo spegnimento (SIGTERM, cioè `systemctl stop` o lo spegnimento del Raspberry) i dati vengono salvati subito.
-- **Backup automatici**: alla prima scrittura di ogni giorno il server copia lo stato in `data/backups/state-AAAA-MM-GG.json` e tiene gli ultimi 14 (`BACKUP_KEEP`).
-- **File danneggiato?** Se `state.json` non si legge, il server lo rinomina in `.corrupt-<timestamp>` (non lo cancella), riparte vuoto e lo segnala nel log: puoi ripristinare un backup (§13).
+- **Modifiche granulari**: i dispositivi non inviano mai tutto lo stato, ma solo operazioni del tipo "imposta `ratings/27205` = …" oppure "elimina `watch/603`" (endpoint `/api/ops`). Così due dispositivi che modificano cose diverse non si cancellano a vicenda le modifiche. Il server valida tutte le operazioni prima di applicarne una: un pacchetto con un errore viene rifiutato per intero (l'app allora lo divide e scarta solo le operazioni non valide).
+- **Scrittura differita e atomica**: le modifiche vengono applicate subito in memoria e scritte su disco al massimo ogni 3 secondi (il file viene riscritto una volta sola anche se arrivano 50 modifiche), il che fa bene alla scheda SD. La scrittura avviene su un file temporaneo, con `fsync` e poi rinomina: se manca la corrente a metà, il file non resta mai danneggiato. Allo spegnimento (SIGTERM, cioè `systemctl stop` o lo spegnimento del Raspberry) i dati vengono salvati subito; le modifiche che arrivano mentre il server si sta fermando ricevono 503 e l'app le reinvia più tardi.
+- **Backup automatici**: alla prima scrittura di ogni giorno il server copia lo stato in `data/backups/state-AAAA-MM-GG.json`, con la stessa scrittura atomica, e tiene gli ultimi 14 (`BACKUP_KEEP`). Se il backup non riesce (per esempio a disco pieno) lo segnala nel log, e il salvataggio dei dati non ne risente.
+- **File danneggiato?** Se `state.json` non è un JSON valido, il server lo rinomina in `.corrupt-<timestamp>` (non lo cancella), riparte vuoto e lo segnala nel log: puoi ripristinare un backup (§13). Se solo alcune parti hanno un contenuto inatteso, tiene quelle valide e salva una copia del file com'era in `.corrupt-<timestamp>`. Un file salvato con il Blocco note di Windows (con BOM) viene letto normalmente.
+- **File illeggibile?** Se `state.json`, `config.json` o `secret.key` esistono ma non si riescono a leggere (permessi, errore della scheda SD), il server **non parte**, per non sostituirli con file vuoti: il motivo, e per i permessi il comando per correggerli, è nel log (§14). systemd ritenta ogni 5 secondi, quindi dopo la correzione riparte da solo.
 - **Cosa resta sul dispositivo**: solo la cache dei consigli calcolati e la coda delle modifiche non ancora inviate (localStorage). Nient'altro.
 
 ### Sincronizzazione lato app
 - All'avvio l'app scarica lo stato (`/api/state`) e se ne fa una "fotografia".
-- A ogni modifica confronta lo stato attuale con la fotografia, genera le operazioni necessarie e le mette in una **coda salvata in localStorage**, poi le invia. Se l'invio fallisce, ritenta ogni 8 secondi, quando torna la rete (`online`) e quando riapri la scheda. Prima dell'invio unisce le operazioni sulla stessa voce, tenendo solo l'ultima.
-- Quando la scheda torna visibile, l'app riscarica lo stato se la revisione è cambiata e riapplica sopra eventuali modifiche ancora in coda.
+- A ogni modifica confronta lo stato attuale con la fotografia, genera le operazioni necessarie e le mette in una **coda salvata in localStorage**, poi le invia. Se l'invio fallisce, ritenta ogni 8 secondi, quando torna la rete (`online`) e quando riapri la scheda. Prima dell'invio unisce le operazioni sulla stessa voce, tenendo solo l'ultima, e le spedisce in pacchetti di al massimo 500 operazioni (circa 1 MB), così anche un backup grande rientra nei limiti del server.
+- Se il Raspberry rifiuta un pacchetto come non valido (400), l'app lo divide fino a isolare le operazioni colpevoli, le scarta con un avviso e salva le altre: un'operazione sbagliata non blocca più la coda.
+- Quando la scheda torna visibile, l'app riscarica lo stato se la revisione è cambiata e riapplica sopra eventuali modifiche ancora in coda. Una risposta arrivata mentre altre modifiche erano in viaggio viene scartata e richiesta di nuovo, così una modifica appena fatta non sparisce.
+- Se la memoria del browser (localStorage) è piena, l'app libera la cache dei consigli; se non basta avvisa che le modifiche in coda partiranno solo tenendo aperta l'app.
 
 ### Accesso con password
 - Se `APP_PASSWORD` è impostata, tutte le API (tranne `/api/me`, `/api/login` e `/api/health`) richiedono un **cookie di sessione**.
 - Il cookie è `timestamp.firma`, dove la firma è HMAC-SHA256 di timestamp e impronta della password, calcolata con un segreto casuale generato al primo avvio (`data/secret.key`). Il server non tiene un elenco di sessioni (è "stateless") e la firma non si può falsificare senza il segreto. **Cambiando password, tutti i dispositivi devono rifare l'accesso.**
 - Il cookie è `HttpOnly` (non leggibile da JavaScript) e `SameSite=Strict`, e dura `SESSION_DAYS`.
-- **Protezione dai tentativi ripetuti**: dopo 5 password errate dallo stesso IP l'accesso si blocca per 30 secondi, poi 60, 120… fino a 15 minuti. Ogni errore costa comunque 0,8 secondi. Il confronto della password avviene in tempo costante (`hmac.compare_digest`).
+- **Protezione dai tentativi ripetuti**: le prime 4 password errate dallo stesso IP ricevono la risposta dopo 0,8 secondi; alla quinta l'accesso si blocca per 30 secondi, poi 60, 120… fino a 15 minuti. Durante il blocco ogni tentativo riceve subito 429, senza che la password venga controllata. Il confronto della password avviene in tempo costante (`hmac.compare_digest`).
 - **Protezione CSRF**: ogni richiesta POST deve avere l'intestazione `X-CineGusto: 1`, che un sito esterno non può aggiungere senza un permesso esplicito (CORS), e il cookie `SameSite=Strict` non viene inviato da siti terzi.
 
 ### Intestazioni di sicurezza
-La pagina viene servita con una **Content-Security-Policy** restrittiva: script solo dalla pagina stessa, chiamate di rete solo verso il Raspberry, immagini solo da `image.tmdb.org`, font solo da Google Fonts, niente iframe. Si aggiungono `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` e `Referrer-Policy: same-origin`. Nell'interfaccia ogni testo che arriva da TMDB viene inserito "escapato", cioè trattato come testo e mai come codice.
+La pagina viene servita con una **Content-Security-Policy** restrittiva: script solo dal Raspberry e, dentro la pagina, solo il blocco di codice originale, riconosciuto dalla sua impronta SHA-256 che il server calcola all'avvio (così un codice finito nella pagina, anche come attributo `onclick`, non viene eseguito), chiamate di rete solo verso il Raspberry, immagini solo da `image.tmdb.org`, font solo da Google Fonts, niente iframe. Si aggiungono `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` e `Referrer-Policy: same-origin`. Nell'interfaccia ogni testo che arriva da TMDB, dal Raspberry o da un backup importato viene inserito "escapato", cioè trattato come testo e mai come codice; gli indirizzi di immagini e link vengono controllati prima dell'uso.
 
 ### Frontend
-- **Un solo file**, `index.html`, in **JavaScript puro** (nessun framework, nessuna compilazione). È facile da leggere e da modificare, e il server lo tiene in memoria anche compresso (gzip): circa 22 KB trasferiti.
+- **Un solo file**, `index.html`, in **JavaScript puro** (nessun framework, nessuna compilazione). È facile da leggere e da modificare, e il server lo tiene in memoria anche compresso (gzip): circa 26 KB trasferiti.
 - **Router basato su `#hash`** (`#per-te`, `#esplora`, `#visti`, `#da-vedere`, `#gusti`, `#impostazioni`): ogni sezione ha un suo indirizzo e il tasto Indietro funziona.
-- **Responsivo**: barra in alto su schermi larghi, barra in basso su telefono (sotto gli 820 px), griglia di locandine fluida. Rispetta il tema chiaro o scuro del sistema (`prefers-color-scheme`) e la preferenza per le animazioni ridotte.
-- **Prestazioni**: locandine con `loading="lazy"`, loghi delle piattaforme caricati 6 alla volta, cache in memoria delle schede e della disponibilità, `ETag` e `Cache-Control` per i file statici.
+- **Responsivo**: barra in alto su schermi larghi, barra in basso su telefono (sotto gli 820 px), griglia di locandine fluida. Rispetta il tema chiaro o scuro del sistema (`prefers-color-scheme`), anche sui browser meno recenti che non conoscono `light-dark()`, e la preferenza per le animazioni ridotte.
+- **Accessibile**: si usa da tastiera e con i lettori di schermo; la scheda del film tiene il focus al suo interno, si chiude con Esc e restituisce il focus alla locandina da cui è stata aperta; stelle, filtri e messaggi annunciano il loro stato.
+- **Prestazioni**: locandine con `loading="lazy"`, loghi delle piattaforme caricati 6 alla volta, cache in memoria delle schede (solo i campi usati) e della disponibilità, `ETag` e `Cache-Control` per i file statici.
 - **Manifest web** e icone: puoi installarla sulla schermata Home.
 
 ### Servizio di sistema (systemd)
@@ -372,10 +378,10 @@ Tutte le risposte sono in JSON. Le chiamate POST richiedono `Content-Type: appli
 | GET | `/api/me` | libero | se serve la password, se sei collegato, se la chiave è configurata (`key_source`: `env`/`file`) |
 | POST | `/api/login` | libero | `{"password":"…"}` → imposta il cookie. Errori: 401 password errata, 429 troppi tentativi |
 | POST | `/api/logout` | libero | cancella il cookie |
-| GET | `/api/state` | sessione | tutto lo stato: `rev`, `ratings`, `watch`, `dismissed`, `settings` |
-| POST | `/api/ops` | sessione | `{"ops":[{"c":"ratings","k":"27205","v":{…}},{"c":"watch","k":"603","v":null}]}`; `v:null` elimina. Collezioni ammesse: `ratings`, `watch`, `dismissed`, `settings`. Restituisce `{"rev":N}` |
+| GET | `/api/state` | sessione | tutto lo stato: `rev`, `ratings`, `watch`, `dismissed`, `settings` (compresso con gzip se il browser lo accetta) |
+| POST | `/api/ops` | sessione | `{"ops":[{"c":"ratings","k":"27205","v":{…}},{"c":"watch","k":"603","v":null}]}`; `v:null` elimina. Collezioni ammesse: `ratings`, `watch`, `dismissed`, `settings`. Restituisce `{"ok":true,"rev":N}`. Errori: 400 `bad_request` (con `detail`) se anche una sola operazione non è valida o se le operazioni sono più di 5000 o il corpo supera 4 MB: nulla viene applicato; 503 `shutting_down` mentre il server si arresta (`Retry-After`) |
 | POST | `/api/config` | sessione | `{"tmdb_key":"…"}`: la verifica con TMDB e la salva (stringa vuota = rimuovi). 409 se è impostata in `.env` |
-| GET | `/api/tmdb/<percorso>?…` | sessione | proxy verso `https://api.themoviedb.org/3/<percorso>` (solo i percorsi in lista bianca) |
+| GET | `/api/tmdb/<percorso>?…` | sessione | proxy verso `https://api.themoviedb.org/3/<percorso>` (solo i percorsi in lista bianca, altrimenti 404 `path_not_allowed`) |
 | GET | `/`, `/index.html`, icone, manifest | libero | file statici |
 
 ---
@@ -415,7 +421,7 @@ Copia il nuovo pacchetto sul Raspberry (§4) e rilancia lo script:
 ```bash
 cd ~/cinegusto && sudo bash install.sh
 ```
-Sostituisce l'app ma **mantiene** `/opt/cinegusto/.env` e `/opt/cinegusto/data`.
+Sostituisce l'app ma **mantiene** `/opt/cinegusto/.env` e `/opt/cinegusto/data`. Se la copia si interrompe (disco pieno, connessione persa) resta la versione installata prima.
 
 ### Backup
 - **Automatici** in `/opt/cinegusto/data/backups/`, uno al giorno, gli ultimi 14.
@@ -467,6 +473,10 @@ sudo bash uninstall.sh --tutto    # rimuove TUTTO, dati compresi
 | Il browser non apre la pagina | Controlla che il servizio sia attivo (`systemctl status cinegusto`), che IP e porta siano giusti (`hostname -I`) e che il dispositivo sia sulla stessa rete (non sulla rete ospiti del router). Se hai un firewall attivo (`ufw`): `sudo ufw allow 8080/tcp` |
 | `install.sh` termina con "Il servizio non risponde ancora" | Guarda il motivo con `journalctl -u cinegusto -n 50`. Spesso è la porta già usata da un altro programma: cambia `PORT` in `.env` e riavvia |
 | Nei log: "La cartella dati … non è scrivibile" | `sudo chown -R dietpi:dietpi /opt/cinegusto/data` |
+| Nei log: "Non riesco a leggere … CineGusto non parte" | Un file dei dati esiste ma non si legge, spesso dopo una copia fatta con `sudo` (il proprietario diventa root). Lancia il comando indicato nel log, di solito `sudo chown -R dietpi:dietpi /opt/cinegusto/data`: il servizio riparte da solo entro pochi secondi. Se il log parla di errore di input/output, la scheda SD potrebbe essere rovinata: ripristina un backup su una scheda nuova (§13) |
+| Nei log: "Backup giornaliero non riuscito" | Di solito il disco è pieno (`df -h`): libera spazio. I dati principali vengono salvati comunque |
+| Nei log: "Richiesta a TMDB non valida" | La chiave o l'indirizzo di TMDB in `.env` contengono caratteri non validi: ricopia `TMDB_KEY` senza spazi né virgolette (e, se l'hai aggiunta, controlla `TMDB_API_BASE`), poi `sudo systemctl restart cinegusto` |
+| In `data/` compare un file `….corrupt-…` | Il file aveva un contenuto non valido ed è stato messo da parte, non cancellato. Se nell'app mancano dei dati, ripristina un backup (§13) |
 | `$'\r': command not found` o simili | Fine riga di Windows in uno script copiato a mano: `sed -i 's/\r$//' nomefile.sh` e rilancia. `install.sh` e `uninstall.sh` si correggono da soli |
 | La password giusta non funziona | Controlla il file in uso con `sudo cat /opt/cinegusto/.env`: niente virgolette, niente spazi, niente `#` o `$`. Dopo una modifica serve `sudo systemctl restart cinegusto` |
 | "Chiave TMDB non valida" | Ricopia la chiave senza spazi in `/opt/cinegusto/.env` (oppure inseriscila dall'app) e verifica su themoviedb.org che sia attiva |
@@ -475,6 +485,8 @@ sudo bash uninstall.sh --tutto    # rimuove TUTTO, dati compresi
 | Locandine che non compaiono | Le carica il dispositivo direttamente da `image.tmdb.org`: controlla che il dispositivo navighi e che un ad-blocker (anche Pi-hole) non blocchi quel dominio |
 | Pochi consigli o nessuno | Con "Solo sulle mie piattaforme" e poche piattaforme selezionate i risultati si riducono: aggiungine o disattiva il filtro. Più film voti, più i consigli diventano precisi |
 | "Non sincronizzato" in alto | Il Raspberry non risponde: le modifiche restano in coda e partono da sole appena torna raggiungibile |
+| "Memoria del browser piena" | Il browser non ha più spazio per la coda delle modifiche: tieni aperta l'app finché "Non sincronizzato" non sparisce, poi libera spazio dalle impostazioni del browser (dati dei siti) |
+| "Una modifica non valida è stata scartata" | Il Raspberry ha rifiutato una voce non valida (per esempio rimasta in coda da un backup importato prima di questo aggiornamento): le altre modifiche sono salvate |
 | L'app è lenta al primo uso | Normale sul Pi 1: la cache si riempie e le visite successive sono più rapide. Evita di tenere `LOG_REQUESTS=1` |
 | Ho dimenticato la password | Leggila o cambiala con `sudo nano /opt/cinegusto/.env`, poi `sudo systemctl restart cinegusto` |
 
