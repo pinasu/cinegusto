@@ -624,7 +624,6 @@ function viewStats(v){
 
 /* ---------- IMPOSTAZIONI ---------- */
 async function viewSettings(v){
- const st=S.settings;
  const keyBlock=SV.keySource==='env'?`<p class="okc">Chiave configurata nel file .env del Raspberry.</p><p class="sub">Per cambiarla modifica TMDB_KEY nel file .env e riavvia CineGusto.</p>`:
  `${SV.hasKey?'':`<ol class="steps"><li>Crea un account gratuito su <a href="https://www.themoviedb.org/signup" target="_blank" rel="noopener">themoviedb.org</a>.</li><li>Vai su <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Impostazioni → API</a> e richiedi una chiave per uso personale.</li><li>Copia la “Chiave API” (oppure il “Token di accesso in lettura”) e incollala qui sotto.</li></ol>`}
   <label class="f" for="key" style="margin-top:12px">${SV.hasKey?'Sostituisci la chiave':'Chiave API o token'}</label>
@@ -634,7 +633,7 @@ async function viewSettings(v){
  <div class="cols">
  <section class="panel"><h2 style="margin-top:0">1 · Chiave TMDB</h2>${keyBlock}
   <label class="f" for="reg" style="margin-top:16px">Paese per la disponibilità</label>
-  <select id="reg">${Object.entries(REGIONS).map(([k,n])=>`<option value="${k}" ${st.region===k?'selected':''}>${n}</option>`).join('')}</select>
+  <select id="reg">${Object.entries(REGIONS).map(([k,n])=>`<option value="${k}" ${S.settings.region===k?'selected':''}>${n}</option>`).join('')}</select>
   ${SV.authRequired?'<div class="row" style="margin-top:16px"><button class="btn ghost" id="logout">Esci da questo dispositivo</button></div>':''}
  </section>
  <section class="panel"><h2 style="margin-top:0">3 · I tuoi dati</h2>
@@ -660,7 +659,8 @@ async function viewSettings(v){
    $('#keyst').innerHTML='<span class="okc">Chiave valida e salvata sul Raspberry.</span>';loadProv();
   }catch(e){$('#keyst').innerHTML=`<span class="err">${e.message==='key_format'?'La chiave contiene caratteri non validi.':errMsg(e)}</span>`}};
  const lo=$('#logout');if(lo)lo.onclick=async()=>{try{await post('/api/logout',{})}catch(e){}location.reload()};
- $('#reg').onchange=e=>{st.region=e.target.value;st.providers=[];st.provInit=false;PROVLIST=null;S.recs=null;save();loadProv()};
+ // S.settings, non una copia presa all'apertura: pull() lo sostituisce con quello del server
+ $('#reg').onchange=e=>{const st=S.settings;st.region=e.target.value;st.providers=[];st.provInit=false;PROVLIST=null;S.recs=null;save();loadProv()};
  $('#exp').onclick=()=>{const data=JSON.stringify(backup(),null,1);const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='cinegusto-backup-'+new Date().toISOString().slice(0,10)+'.json';document.body.appendChild(a);a.click();a.remove();toast('Backup scaricato')};
  $('#copy').onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify(backup()));toast('Dati copiati negli appunti')}catch(e){toast('Copia non riuscita')}};
  $('#imp').onclick=()=>$('#importFile').click();
