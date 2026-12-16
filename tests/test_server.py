@@ -318,6 +318,15 @@ class TestPersistenza(unittest.TestCase):
         self.assertEqual(peak[0], 1, "due salvataggi contemporanei sullo stesso file temporaneo")
         self.assertEqual(json.loads(read(self.state_path()))["dismissed"], {"1": 1, "2": 1})
 
+    def test_dopo_la_chiusura_le_modifiche_sono_rifiutate(self):
+        st = self.mod.Store()
+        st.apply([{"c": "dismissed", "k": "1", "v": 1}])
+        st.close()
+        self.assertEqual(json.loads(read(self.state_path()))["dismissed"], {"1": 1})
+        with self.assertRaises(self.mod.StoreClosed):
+            st.apply([{"c": "dismissed", "k": "2", "v": 1}])
+        self.assertNotIn("2", st.state["dismissed"])
+
     def test_backup_atomico_e_errore_isolato(self):
         st = self.mod.Store()
         st.apply([{"c": "dismissed", "k": "1", "v": 1}])

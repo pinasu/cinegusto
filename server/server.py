@@ -92,6 +92,10 @@ def read_json(path, default):
 # --------------------------------------------------------------------------
 # Dati dell'utente
 # --------------------------------------------------------------------------
+class StoreClosed(Exception):
+    """Il server si sta arrestando: le modifiche non verrebbero più salvate."""
+
+
 class Store:
     """Stato condiviso tra i dispositivi. Le modifiche arrivano come piccole
     operazioni (imposta/elimina una voce), così due dispositivi non si
@@ -99,6 +103,10 @@ class Store:
 
     def __init__(self):
         self.lock = threading.RLock()
+        # Un solo salvataggio alla volta: quello finale dell'arresto deve attendere
+        # quello periodico eventualmente in corso, non saltarlo.
+        self.flush_lock = threading.Lock()
+        self.closed = False
         self.path = os.path.join(DATA_DIR, "state.json")
         self.backup_dir = os.path.join(DATA_DIR, "backups")
         os.makedirs(self.backup_dir, exist_ok=True)
@@ -125,6 +133,8 @@ class Store:
                 raise ValueError("collezione o chiave non valida")
             clean.append((c, k, op.get("v")))
         with self.lock:
+            if self.closed:
+                raise StoreClosed()
             for c, k, v in clean:
                 if v is None:
                     self.state[c].pop(k, None)
@@ -135,18 +145,26 @@ class Store:
             return self.state["rev"]
 
     def flush(self):
-        with self.lock:
-            if not self.dirty:
-                return
-            data = self.dump()
-            self.dirty = False
-        try:
-            atomic_write(self.path, data)
-            self._daily_backup()
-        except OSError as e:
-            log.error("Salvataggio non riuscito: %s", e)
+        with self.flush_lock:
             with self.lock:
-                self.dirty = True
+                if not self.dirty:
+                    return
+                data = self.dump()
+                self.dirty = False
+            try:
+                atomic_write(self.path, data)
+                self._daily_backup()
+            except OSError as e:
+                log.error("Salvataggio non riuscito: %s", e)
+                with self.lock:
+                    self.dirty = True
+
+    def close(self):
+        """Arresto: da qui in poi le modifiche sono rifiutate (il client le tiene in
+        coda e le rimanda dopo il riavvio), poi salva quelle in sospeso."""
+        with self.lock:
+            self.closed = True
+        self.flush()
 
     def _daily_backup(self):
         name = time.strftime("state-%Y-%m-%d.json")
@@ -562,7 +580,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(401, {"error": "auth"})
             if path == "/api/ops":
                 body = self.read_json_body()
-                rev = APP.store.apply(body.get("ops"))
+                try:
+                    rev = APP.store.apply(body.get("ops"))
+                except StoreClosed:
+                    return self.send_json(503, {"error": "shutting_down"}, {"Retry-After": "10"})
                 return self.send_json(200, {"ok": True, "rev": rev})
             if path == "/api/config":
                 body = self.read_json_body()
@@ -630,9 +651,10 @@ def main():
     httpd.daemon_threads = True
 
     def shutdown(signum, frame):
+        # Qui solo segnalazioni: il salvataggio finale avviene nel "finally" di
+        # main(), dopo l'uscita da serve_forever.
         log.info("Arresto in corso, salvo i dati…")
         stop.set()
-        APP.store.flush()
         threading.Thread(target=httpd.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, shutdown)
@@ -647,7 +669,8 @@ def main():
     try:
         httpd.serve_forever(poll_interval=0.5)
     finally:
-        APP.store.flush()
+        stop.set()
+        APP.store.close()  # attende un salvataggio in corso e salva il resto
         httpd.server_close()
         log.info("Arrestato.")
 
