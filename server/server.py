@@ -32,7 +32,6 @@ import threading
 import time
 import gzip
 from collections import OrderedDict
-from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -289,6 +288,9 @@ class Config:
 # --------------------------------------------------------------------------
 # Autenticazione
 # --------------------------------------------------------------------------
+TOKEN_RE = re.compile(r"([0-9]{1,12})\.([0-9a-f]{64})\Z")
+
+
 class Auth:
     """Cookie = "<timestamp>.<firma>". La firma usa il segreto del server e
     un'impronta della password: cambiando password tutte le sessioni decadono."""
@@ -313,10 +315,13 @@ class Auth:
     def valid(self, token):
         if not self.required:
             return True
-        if not token or "." not in token:
+        # solo cifre ASCII e firma esadecimale: str.isdigit() accetta anche "²" e
+        # compare_digest solleva TypeError con caratteri non ASCII
+        m = TOKEN_RE.match(token or "")
+        if not m:
             return False
-        ts, sig = token.split(".", 1)
-        if not ts.isdigit() or not hmac.compare_digest(sig, self._sig(ts)):
+        ts, sig = m.groups()
+        if not hmac.compare_digest(sig, self._sig(ts)):
             return False
         return time.time() - int(ts) < SESSION_DAYS * 86400
 
@@ -580,17 +585,19 @@ class Handler(BaseHTTPRequestHandler):
         hdr.update(extra or {})
         self.send_bytes(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), extra=hdr)
 
-    def token(self):
-        c = cookies.SimpleCookie()
-        try:
-            c.load(self.headers.get("Cookie", ""))
-        except cookies.CookieError:
-            return None
-        m = c.get(COOKIE_NAME)
-        return m.value if m else None
+    def tokens(self):
+        """Valori del cookie di sessione. Lettura diretta invece di SimpleCookie, che
+        scarta l'intera intestazione (e quindi la sessione) se un cookie di un'altra
+        app sullo stesso indirizzo contiene JSON, spazi o virgolette."""
+        out = []
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            name, sep, value = part.partition("=")
+            if sep and name.strip() == COOKIE_NAME:
+                out.append(value.strip().strip('"'))
+        return out
 
     def authed(self):
-        return APP.auth.valid(self.token())
+        return not APP.auth.required or any(APP.auth.valid(t) for t in self.tokens())
 
     def client_ip(self):
         return self.client_address[0]
