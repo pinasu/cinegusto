@@ -1,0 +1,499 @@
+# CineGusto 🎬 — guida completa (Raspberry Pi 1 B+)
+
+CineGusto è un'app web personale per **segnare i film che hai visto**, dar loro un voto da 1 a 5 stelle e **ricevere consigli basati sui tuoi gusti**, mostrando solo i film disponibili **sulle piattaforme di streaming che usi**.
+
+Gira sul tuo Raspberry Pi 1 Model B+ con DietPi, come servizio di sistema che parte all'accensione, e la apri da qualsiasi dispositivo di casa (telefono, tablet, PC) con un indirizzo come `http://192.168.1.50:8080`. Voti, liste e preferenze sono salvati sul Raspberry, quindi **sono gli stessi su tutti i dispositivi**.
+
+> Questa versione è pensata per il Pi 1 B+ e non usa Docker, che non supporta più il suo processore ARMv6. Funziona comunque anche su qualsiasi altro Raspberry con DietPi o Raspberry Pi OS: l'installazione è la stessa.
+
+---
+
+## Indice
+
+1. [Contenuto del pacchetto](#1-contenuto-del-pacchetto)
+2. [Requisiti](#2-requisiti)
+3. [Ottenere la chiave TMDB](#3-ottenere-la-chiave-tmdb)
+4. [Copiare il pacchetto sul Raspberry](#4-copiare-il-pacchetto-sul-raspberry)
+5. [Installazione](#5-installazione)
+6. [Primo avvio](#6-primo-avvio)
+7. [Aprire l'app dai tuoi dispositivi](#7-aprire-lapp-dai-tuoi-dispositivi)
+8. [Le funzionalità, una per una](#8-le-funzionalità-una-per-una)
+9. [Come funziona il motore dei consigli](#9-come-funziona-il-motore-dei-consigli)
+10. [Architettura e scelte tecniche](#10-architettura-e-scelte-tecniche)
+11. [API del server](#11-api-del-server)
+12. [Configurazione (.env)](#12-configurazione-env)
+13. [Gestione quotidiana: aggiornare, backup, log](#13-gestione-quotidiana-aggiornare-backup-log)
+14. [Risoluzione dei problemi](#14-risoluzione-dei-problemi)
+15. [Sicurezza e limiti noti](#15-sicurezza-e-limiti-noti)
+16. [Crediti](#16-crediti)
+
+---
+
+## 1. Contenuto del pacchetto
+
+```
+cinegusto/
+├── README.md                  questa guida
+├── install.sh                 installa o aggiorna CineGusto (sudo bash install.sh)
+├── uninstall.sh               lo disinstalla
+├── .env                       la TUA configurazione (password, chiave TMDB…)
+├── .env.example               modello di configurazione, con le spiegazioni
+├── server/
+│   └── server.py              il server: un solo file, solo libreria standard di Python
+├── public/                    l'app che si apre nel browser
+│   ├── index.html             tutta l'interfaccia (HTML + CSS + JavaScript)
+│   ├── manifest.webmanifest   per "Aggiungi a schermata Home"
+│   └── favicon.svg, icon-*.png, apple-touch-icon.png
+├── deploy/
+│   └── cinegusto.service      definizione del servizio systemd
+└── data/                      vuota: i dati veri vivono in /opt/cinegusto/data
+```
+
+Dopo l'installazione, sul Raspberry tutto si trova in **`/opt/cinegusto`**:
+
+```
+/opt/cinegusto/
+├── .env              configurazione in uso
+├── server/  public/  copia dell'app
+└── data/
+    ├── state.json    voti, liste, preferenze
+    ├── config.json   chiave TMDB inserita dall'app (se non è in .env)
+    ├── secret.key    segreto per firmare gli accessi (non condividerlo)
+    └── backups/      un backup al giorno, gli ultimi 14
+```
+
+---
+
+## 2. Requisiti
+
+- **Raspberry Pi 1 Model B+** (o qualsiasi altro Raspberry) con **DietPi**, collegato alla rete di casa. Il Pi 1 B+ non ha il Wi-Fi integrato: va collegato via cavo Ethernet, oppure con una chiavetta Wi-Fi USB.
+- **Python 3.7 o più recente**. Se manca, `install.sh` lo installa da solo con `apt`.
+- Accesso al Raspberry via **SSH** con l'utente `dietpi`, o con `root`.
+- Una **chiave TMDB** gratuita (§3).
+
+Per verificare modello e sistema:
+
+```bash
+cat /proc/device-tree/model; echo      # → Raspberry Pi Model B Plus Rev 1.2
+uname -m                                # → armv6l
+python3 --version                       # → Python 3.x (oppure "command not found": lo installa lo script)
+```
+
+---
+
+## 3. Ottenere la chiave TMDB
+
+TMDB (The Movie Database) è il database gratuito da cui CineGusto prende titoli, trame, locandine, consigli e la disponibilità sulle piattaforme (fornita da JustWatch).
+
+1. Crea un account su <https://www.themoviedb.org/signup> e conferma l'email.
+2. Vai su **Impostazioni → API** (<https://www.themoviedb.org/settings/api>) e richiedi una chiave di tipo **Developer / uso personale**. Compila il modulo: come URL dell'applicazione puoi mettere `http://localhost`.
+3. Copia la **Chiave API** (una stringa di 32 caratteri). In alternativa va bene anche il **Token di accesso in lettura**, quello lunghissimo che inizia con `eyJ`: il server riconosce da solo quale dei due è.
+
+Puoi inserire la chiave in due modi:
+- **dall'app** (Impostazioni → Chiave TMDB): è il modo più comodo. Viene verificata subito e salvata sul Raspberry in `data/config.json`;
+- **nel file `.env`** (`TMDB_KEY=...`): ha la precedenza e nell'app compare come "configurata nel file .env". Nel tuo pacchetto è già così.
+
+In entrambi i casi la chiave **non lascia mai il Raspberry**: i dispositivi non la vedono (vedi §10).
+
+---
+
+## 4. Copiare il pacchetto sul Raspberry
+
+Ti serve l'indirizzo IP del Raspberry. Lo trovi lanciando `hostname -I` sul Raspberry, oppure nella pagina dei dispositivi collegati del router.
+
+**Da Windows con PowerShell** (scp è già incluso in Windows 10 e 11). Supponendo che la cartella sia in `Documenti\cinegusto\cinegusto`:
+
+```powershell
+cd $HOME\Documents\cinegusto
+scp -r .\cinegusto dietpi@192.168.1.50:~/
+```
+
+Ti chiederà la password dell'utente `dietpi` sul Raspberry (non quella di CineGusto).
+
+**In alternativa**, con un programma grafico come WinSCP: collegati in SFTP con l'utente `dietpi` e trascina la cartella `cinegusto` nella home (`/home/dietpi`).
+
+> **Attenzione al file `.env`**: Windows nasconde spesso i file il cui nome inizia con un punto. Controlla che `.env` e `.env.example` arrivino sul Raspberry con `ls -la ~/cinegusto`.
+
+---
+
+## 5. Installazione
+
+### 5.1 Controlla la configurazione
+
+Il file **`.env`** nel pacchetto contiene già la tua chiave TMDB. Prima di installare, **cambia la password**. Puoi modificare `.env` sul PC con un editor di testo prima di copiarlo, oppure sul Raspberry:
+
+```bash
+nano ~/cinegusto/.env          # cambia APP_PASSWORD=cambiami
+```
+
+Salva con `Ctrl+O`, `Invio`, poi esci con `Ctrl+X`. Puoi anche farlo dopo, modificando direttamente `/opt/cinegusto/.env` (§12).
+
+### 5.2 Lancia l'installazione
+
+```bash
+cd ~/cinegusto
+sudo bash install.sh
+```
+
+Lo script, passo per passo:
+1. si corregge da solo se è arrivato da Windows con fine riga CRLF;
+2. controlla di girare con `sudo`, che l'utente `dietpi` esista (puoi indicarne un altro: `sudo bash install.sh mioutente`) e che il pacchetto sia completo;
+3. mostra modello del Raspberry e architettura;
+4. installa `python3` con apt se manca (sul Pi 1 ci vuole qualche minuto) e verifica che la versione sia almeno la 3.7;
+5. converte i fine riga di `.env`, `.env.example` e del file del servizio;
+6. copia `server/`, `public/`, `README.md` e `.env.example` in **`/opt/cinegusto`**;
+7. imposta la configurazione:
+   - se esiste già `/opt/cinegusto/.env` **la lascia com'è** (è il caso di un aggiornamento);
+   - altrimenti copia il tuo `.env`;
+   - in mancanza di quello, crea `.env` dal modello;
+   - e avvisa se la password è ancora `cambiami`;
+8. assegna `data/` all'utente `dietpi` e rende `.env` leggibile solo dal servizio;
+9. installa `/etc/systemd/system/cinegusto.service`, lo abilita all'avvio e lo (ri)avvia;
+10. aspetta fino a 30 secondi che il server risponda e ti stampa l'indirizzo da aprire, per esempio `http://192.168.1.50:8080`.
+
+Se va tutto bene, l'ultima riga è:
+
+```
+CineGusto è attivo. Aprilo da un dispositivo della tua rete:  http://192.168.1.50:8080
+```
+
+### 5.3 Comandi utili
+
+```bash
+systemctl status cinegusto          # stato del servizio
+journalctl -u cinegusto -f          # log in tempo reale (Ctrl+C per uscire)
+sudo systemctl restart cinegusto    # riavvio (dopo aver modificato .env)
+sudo systemctl stop cinegusto       # ferma
+```
+
+> Sul Pi 1 B+ il primo calcolo dei consigli richiede qualche secondo in più, perché il Raspberry interroga TMDB per molti film. Le volte successive le risposte arrivano dalla cache e tutto è più rapido.
+
+---
+
+## 6. Primo avvio
+
+1. Da un dispositivo collegato alla rete di casa apri l'indirizzo stampato dallo script (`http://IP-DEL-RASPBERRY:8080`).
+2. Inserisci la **password** (`APP_PASSWORD`). Il dispositivo viene ricordato per un anno (`SESSION_DAYS`).
+3. La chiave TMDB è già nel tuo `.env`, quindi si va direttamente all'app. Se non l'avessi messa, ti troveresti in **Impostazioni**: incolla la chiave e premi **Salva e verifica**.
+4. In **Impostazioni → Le tue piattaforme** trovi già selezionate Prime Video, Disney+, NOW, Apple TV+, Paramount+, RaiPlay e Mediaset Infinity, quando sono presenti nell'elenco italiano. Aggiungi o togli quelle che vuoi con un tocco.
+5. Vai su **Per te** e dai un voto ad almeno **3 film che ti sono piaciuti** (4 o 5 stelle). Puoi sceglierli dai film più famosi proposti o cercarli per titolo. Appena arrivi a 3, compaiono i consigli.
+
+---
+
+## 7. Aprire l'app dai tuoi dispositivi
+
+### Indirizzo
+`http://IP-DEL-RASPBERRY:PORTA`, per esempio `http://192.168.1.50:8080`.
+
+### Dare un IP fisso al Raspberry (consigliato)
+Se il router assegna al Raspberry un IP diverso a ogni riavvio, l'indirizzo cambia. Hai due soluzioni:
+- **dal router** (la migliore): cerca "DHCP statico", "prenotazione indirizzo" o "IP fisso" e associa un IP al Raspberry;
+- **da DietPi**: `sudo dietpi-config` → *Network Options: Adapters* → imposta un indirizzo *Static*.
+
+### Usare un nome invece dell'IP (facoltativo)
+```bash
+sudo apt install -y avahi-daemon
+```
+Dopo l'installazione l'app risponde anche su `http://NOME-HOST.local:8080`. Su DietPi il nome predefinito è `DietPi`, e lo cambi con `dietpi-config`. Funziona subito su iPhone, Mac e Linux; su Windows 10/11 di solito sì; su Android dipende dalla versione.
+
+### Icona sulla schermata Home
+- **iPhone/iPad (Safari)**: tasto Condividi → *Aggiungi alla schermata Home*.
+- **Android (Chrome)**: menu ⋮ → *Aggiungi a schermata Home*.
+
+L'app si apre a tutto schermo, con la sua icona, come un'app vera.
+
+---
+
+## 8. Le funzionalità, una per una
+
+### ★ Per te
+Il cuore dell'app: una griglia di locandine scelte per te.
+- **Percentuale di affinità** su ogni film: quanto somiglia ai tuoi gusti. Il badge è rosso sopra il 75%.
+- **"Perché…"**: il motivo del consiglio, cioè i film che hai amato da cui deriva ("Perché ti è piaciuto Inception e Interstellar"), oppure il genere o il tema che ricorre nei tuoi voti.
+- **Etichetta "Sulle tue"** e **loghi delle piattaforme**: quelle che hai scelto sono a colori, le altre in grigio.
+- **Solo sulle mie piattaforme**: se è attivo, vedi solo film inclusi negli abbonamenti che hai selezionato (anche gratis o con pubblicità).
+- **Filtri per genere** (chip in alto) sui consigli correnti.
+- **+ Da vedere** salva il film nella lista; **✕** lo scarta per sempre ("non me lo proporre più").
+- **L'ho visto: valuta** mostra le stelle direttamente sulla scheda.
+- **↻ Aggiorna** ricalcola i consigli. Si ricalcolano da soli anche quando cambi voti o piattaforme, o dopo 24 ore.
+- **Avvio guidato**: finché non hai almeno 3 film con 4 o 5 stelle, la pagina mostra i film più votati di sempre da valutare velocemente, più una ricerca per titolo.
+
+### 🔍 Esplora
+Ricerca libera, sempre "pesata" sui tuoi gusti.
+- **Titolo**: ricerca testuale. Se c'è un titolo, gli altri filtri vengono ignorati, tranne il filtro piattaforme.
+- **Idee veloci**: scorciatoie già pronte (Colpi di scena, Thriller psicologico, Viaggi nel tempo, Distopia, Storie vere, Rapine e colpi, Supereroi, Feel good, Commedia romantica, Serata horror, Spazio, Grandi classici).
+- **Generi**: puoi sceglierne più di uno; il film deve averli **tutti**.
+- **Gusti e temi**: parole chiave di TMDB (in inglese) con suggerimenti mentre scrivi, per esempio "revenge", "road trip", "artificial intelligence". Se ne scegli più di una, basta che il film ne abbia **almeno una**.
+- **Anni** da/a, **voto TMDB minimo**.
+- **Ordina per**: *Affinità con i miei gusti* (predefinito), Popolarità, Voto più alto, Più recenti.
+- **Solo sulle mie piattaforme** e **Nascondi film già visti**.
+- **Mostra altri** carica la pagina successiva.
+
+### 🎞 Scheda del film
+Si apre toccando una locandina, da qualsiasi sezione.
+- Sfondo, locandina, anno, durata, generi, voto TMDB, titolo originale, trama in italiano, regia e cast.
+- **Il tuo voto** (stelle grandi) e una **nota personale** ("cosa mi è piaciuto"), che compare dopo aver votato.
+- **Dove vederlo** nel paese scelto, diviso tra abbonamento, gratis, noleggio e acquisto. Le tue piattaforme hanno il bordo giallo, e c'è un link alla pagina completa delle offerte.
+- **Trailer** su YouTube, quando c'è (preferisce quello in italiano).
+- **Se ti piace questo**: una striscia di film collegati, che puoi toccare per passare da una scheda all'altra.
+- **Rimuovi voto** o **Non mi interessa**.
+
+### ✓ Visti
+L'elenco dei film valutati, con ricerca, ordinamento (recenti, voto, titolo, anno) e filtro per voto (solo 5 stelle, 4 e più, 2 e meno). Le stelle si cambiano direttamente nell'elenco.
+
+### 🔖 Da vedere
+I film salvati, con affinità e piattaforme. Quando ne guardi uno, dagli un voto: esce dalla lista ed entra tra i Visti.
+
+### 📊 Gusti
+Il ritratto dei tuoi gusti:
+- titolo che riassume chi sei ("Sei un tipo da thriller e fantascienza") e i generi che tendi a non amare;
+- numeri chiave: film visti, voto medio, quanti ti sono piaciuti, ore di film, lista da vedere;
+- **generi preferiti** (pesati dai voti), **come voti** (distribuzione delle stelle), **registi del cuore**, **attori ricorrenti**, **decenni** con voto medio, **temi che ricorrono**.
+
+### ⚙ Impostazioni
+- **Chiave TMDB**: inserimento, verifica e sostituzione, più il paese usato per la disponibilità (Italia predefinita).
+- **Le tue piattaforme**: griglia con loghi e filtro di ricerca.
+- **I tuoi dati**: esporta il backup (file JSON), importalo (unisce i dati), copia i dati negli appunti, cancella tutto (la chiave resta).
+- **Esci da questo dispositivo**, se è attiva la password.
+
+### Sincronizzazione tra dispositivi
+Ogni modifica (un voto, un film in lista, una piattaforma) viene inviata subito al Raspberry. Quando torni su una scheda del browser aperta da tempo, l'app scarica gli ultimi dati. Se il Raspberry non risponde, in alto compare **"Non sincronizzato"**: le modifiche restano in coda sul dispositivo e vengono inviate appena torna raggiungibile, anche dopo aver chiuso il browser.
+
+---
+
+## 9. Come funziona il motore dei consigli
+
+Il motore combina tre segnali. Prima traduce ogni voto in un **peso**:
+
+| Stelle | Peso | Significato |
+|---|---|---|
+| ★★★★★ | +2,0 | lo adoro: cercane di simili con forza |
+| ★★★★ | +1,2 | mi è piaciuto |
+| ★★★ | +0,15 | neutro |
+| ★★ | −0,9 | non mi è piaciuto: allontana i simili |
+| ★ | −1,7 | da evitare |
+
+**1. Film "semi" (filtraggio collaborativo di TMDB).** Quando voti un film, il server scarica da TMDB i suoi film *consigliati* (basati sul comportamento di milioni di utenti) e quelli *simili* (stessi generi e parole chiave). Questi elenchi vengono salvati insieme al voto, così il calcolo successivo non deve rifare le richieste. Ogni film candidato accumula punti: `peso del tuo voto × (1 − posizione/28)` se viene dai consigliati, e lo stesso con un fattore 0,55 se viene dai simili. Un film consigliato da tanti film che hai amato sale in cima; uno legato a film che hai odiato scende.
+
+**2. Profilo dei gusti (filtraggio basato sul contenuto).** Dai tuoi voti l'app costruisce un profilo pesato di **generi**, **parole chiave/temi**, **registi** e **attori**. Ogni candidato riceve un'**affinità**:
+- generi: media dei pesi normalizzati dei suoi generi, divisa per √(numero di generi), così un film non vince solo perché ha tanti generi;
+- se la scheda completa del film è già in memoria: bonus per i temi (0,12 × peso) e per il regista (0,5 × peso);
+- qualità: `(voto TMDB − 6,5) × 0,3` se il film ha almeno 80 voti, altrimenti una piccola penalità per i film poco votati.
+
+**3. Esplorazione mirata.** Per non restare chiuso nei "film simili ai simili", il motore interroga anche TMDB Discover per i tuoi **3 generi preferiti** e i tuoi **2 temi più forti**, già filtrati sulle tue piattaforme, e aggiunge i risultati con un piccolo punteggio di partenza.
+
+**Punteggio finale** = punti dei semi + 1,3 × affinità + qualità. I candidati vengono ordinati per punteggio.
+
+**Filtro piattaforme.** Se "Solo sulle mie piattaforme" è attivo, il motore controlla la disponibilità dei migliori 90 candidati, 12 alla volta, finché non ne trova 36 inclusi nei tuoi abbonamenti (flatrate, gratis o con pubblicità) nel paese scelto.
+
+**Percentuale mostrata** = `50 + 46 × tanh(punteggio / 2,6)`: una curva morbida tra circa il 4% e il 96%. I film già votati, scartati o (in Esplora) già visti vengono esclusi.
+
+**Cache.** Il risultato viene memorizzato sul dispositivo con una "firma" (voti + piattaforme + paese) e ricalcolato solo quando la firma cambia, dopo 24 ore o premendo Aggiorna.
+
+---
+
+## 10. Architettura e scelte tecniche
+
+```
+ Telefono / PC / Tablet (browser)                 Raspberry Pi                         Internet
+┌──────────────────────────────┐   HTTP LAN   ┌───────────────────────────┐   HTTPS   ┌──────────────┐
+│ index.html (HTML+CSS+JS)     │ ───────────▶ │ server.py                 │ ────────▶ │ api.         │
+│ • interfaccia e router #hash │  /api/tmdb/* │ • proxy TMDB + chiave     │           │ themoviedb   │
+│ • motore dei consigli        │  /api/state  │ • cache in RAM (LRU)      │           │ .org         │
+│ • coda modifiche offline     │  /api/ops    │ • stato su data/*.json    │           └──────────────┘
+└──────────────┬───────────────┘  /api/login  │ • login con cookie firmato│
+               │                              └───────────────────────────┘
+               │ locandine e loghi (HTTPS, direttamente)                              ┌──────────────┐
+               └───────────────────────────────────────────────────────────────────▶ │image.tmdb.org│
+                                                                                      └──────────────┘
+```
+
+### Perché un server in Python con la sola libreria standard
+- **Nessuna dipendenza**: niente `pip install`, niente `node_modules`, niente compilazioni. Basta il Python già disponibile su DietPi, e un aggiornamento di sistema non può rompere librerie che non ci sono.
+- **Adatto al Pi 1 B+**: il suo processore ARMv6 non è più supportato né da Docker né dalle versioni ufficiali di Node.js, mentre Python di sistema ci gira senza problemi.
+- **Leggero**: circa 20-30 MB di RAM, più la cache (16 MB al massimo, regolabile con `CACHE_MB`). Sui 512 MB del Pi 1 resta molto margine.
+- **`ThreadingHTTPServer`**: ogni richiesta ha un suo thread. Così più dispositivi, e i loghi che si caricano in parallelo, non si bloccano a vicenda. La maggior parte del tempo è attesa di rete verso TMDB, quindi anche un solo core basta.
+
+### Perché il server fa da proxy verso TMDB
+1. **La chiave resta segreta**: il browser chiama `/api/tmdb/...` sul Raspberry, ed è il server ad aggiungere la chiave (in query per la v3, in `Authorization: Bearer` per il token v4). La chiave non compare mai nel codice della pagina, nella cronologia o negli strumenti per sviluppatori.
+2. **Cache condivisa**: le risposte restano in memoria (LRU con tetto in MB). Durata: 1 ora per le ricerche, 6 ore per le schede dei film e la disponibilità, 24 ore per l'elenco delle piattaforme. Se apri l'app da un secondo dispositivo, molte risposte sono già pronte.
+3. **Lista bianca**: il proxy inoltra **solo** gli endpoint di cui l'app ha bisogno (`movie/{id}` e sottorisorse, `search/movie|keyword`, `discover/movie`, `watch/providers/movie`, `genre/movie/list`, `configuration`). Tutto il resto riceve 404, quindi il Raspberry non diventa un proxy aperto.
+4. **Gestione errori**: se TMDB risponde 429 (troppe richieste) il server ritenta con attesa crescente, e se la rete cade ritenta una volta. Gli errori vengono tradotti in codici chiari (`tmdb_401`, `tmdb_unreachable`, `nokey`) che l'app mostra in italiano.
+5. **Le immagini** (locandine e loghi) invece arrivano direttamente da `image.tmdb.org`, la rete di distribuzione di TMDB: passarle dal Raspberry lo rallenterebbe senza alcun vantaggio.
+
+### Come vengono salvati i dati
+- **`data/state.json`** contiene tutto lo stato: `ratings` (voti, note e dati per i consigli), `watch` (da vedere), `dismissed` (scartati), `settings` (paese, piattaforme, filtro) e `rev` (numero di revisione).
+- **Modifiche granulari**: i dispositivi non inviano mai tutto lo stato, ma solo operazioni del tipo "imposta `ratings/27205` = …" oppure "elimina `watch/603`" (endpoint `/api/ops`). Così due dispositivi che modificano cose diverse non si cancellano a vicenda le modifiche. Il server valida tutte le operazioni prima di applicarne una: un pacchetto con un errore viene rifiutato per intero.
+- **Scrittura differita e atomica**: le modifiche vengono applicate subito in memoria e scritte su disco al massimo ogni 3 secondi (il file viene riscritto una volta sola anche se arrivano 50 modifiche), il che fa bene alla scheda SD. La scrittura avviene su un file temporaneo, con `fsync` e poi rinomina: se manca la corrente a metà, il file non resta mai danneggiato. Allo spegnimento (SIGTERM, cioè `systemctl stop` o lo spegnimento del Raspberry) i dati vengono salvati subito.
+- **Backup automatici**: alla prima scrittura di ogni giorno il server copia lo stato in `data/backups/state-AAAA-MM-GG.json` e tiene gli ultimi 14 (`BACKUP_KEEP`).
+- **File danneggiato?** Se `state.json` non si legge, il server lo rinomina in `.corrupt-<timestamp>` (non lo cancella), riparte vuoto e lo segnala nel log: puoi ripristinare un backup (§13).
+- **Cosa resta sul dispositivo**: solo la cache dei consigli calcolati e la coda delle modifiche non ancora inviate (localStorage). Nient'altro.
+
+### Sincronizzazione lato app
+- All'avvio l'app scarica lo stato (`/api/state`) e se ne fa una "fotografia".
+- A ogni modifica confronta lo stato attuale con la fotografia, genera le operazioni necessarie e le mette in una **coda salvata in localStorage**, poi le invia. Se l'invio fallisce, ritenta ogni 8 secondi, quando torna la rete (`online`) e quando riapri la scheda. Prima dell'invio unisce le operazioni sulla stessa voce, tenendo solo l'ultima.
+- Quando la scheda torna visibile, l'app riscarica lo stato se la revisione è cambiata e riapplica sopra eventuali modifiche ancora in coda.
+
+### Accesso con password
+- Se `APP_PASSWORD` è impostata, tutte le API (tranne `/api/me`, `/api/login` e `/api/health`) richiedono un **cookie di sessione**.
+- Il cookie è `timestamp.firma`, dove la firma è HMAC-SHA256 di timestamp e impronta della password, calcolata con un segreto casuale generato al primo avvio (`data/secret.key`). Il server non tiene un elenco di sessioni (è "stateless") e la firma non si può falsificare senza il segreto. **Cambiando password, tutti i dispositivi devono rifare l'accesso.**
+- Il cookie è `HttpOnly` (non leggibile da JavaScript) e `SameSite=Strict`, e dura `SESSION_DAYS`.
+- **Protezione dai tentativi ripetuti**: dopo 5 password errate dallo stesso IP l'accesso si blocca per 30 secondi, poi 60, 120… fino a 15 minuti. Ogni errore costa comunque 0,8 secondi. Il confronto della password avviene in tempo costante (`hmac.compare_digest`).
+- **Protezione CSRF**: ogni richiesta POST deve avere l'intestazione `X-CineGusto: 1`, che un sito esterno non può aggiungere senza un permesso esplicito (CORS), e il cookie `SameSite=Strict` non viene inviato da siti terzi.
+
+### Intestazioni di sicurezza
+La pagina viene servita con una **Content-Security-Policy** restrittiva: script solo dalla pagina stessa, chiamate di rete solo verso il Raspberry, immagini solo da `image.tmdb.org`, font solo da Google Fonts, niente iframe. Si aggiungono `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` e `Referrer-Policy: same-origin`. Nell'interfaccia ogni testo che arriva da TMDB viene inserito "escapato", cioè trattato come testo e mai come codice.
+
+### Frontend
+- **Un solo file**, `index.html`, in **JavaScript puro** (nessun framework, nessuna compilazione). È facile da leggere e da modificare, e il server lo tiene in memoria anche compresso (gzip): circa 22 KB trasferiti.
+- **Router basato su `#hash`** (`#per-te`, `#esplora`, `#visti`, `#da-vedere`, `#gusti`, `#impostazioni`): ogni sezione ha un suo indirizzo e il tasto Indietro funziona.
+- **Responsivo**: barra in alto su schermi larghi, barra in basso su telefono (sotto gli 820 px), griglia di locandine fluida. Rispetta il tema chiaro o scuro del sistema (`prefers-color-scheme`) e la preferenza per le animazioni ridotte.
+- **Prestazioni**: locandine con `loading="lazy"`, loghi delle piattaforme caricati 6 alla volta, cache in memoria delle schede e della disponibilità, `ETag` e `Cache-Control` per i file statici.
+- **Manifest web** e icone: puoi installarla sulla schermata Home.
+
+### Servizio di sistema (systemd)
+- `install.sh` copia l'app in **`/opt/cinegusto`** e installa il servizio **`cinegusto.service`**, che parte all'accensione (`WantedBy=multi-user.target`) dopo la rete, e riparte da solo dopo 5 secondi se si ferma per un errore (`Restart=on-failure`).
+- Gira come utente normale (`dietpi`), **mai come root**.
+- È **isolato**: `ProtectSystem=strict` rende il sistema in sola lettura per il servizio, che può scrivere solo in `/opt/cinegusto/data` (`ReadWritePaths`). Ha anche `ProtectHome`, `PrivateTmp` e `NoNewPrivileges`.
+- `Nice=5`: sul Pi 1, che ha un solo core, lascia la precedenza agli altri servizi del Raspberry.
+- La configurazione arriva da `/opt/cinegusto/.env` (`EnvironmentFile`). Il file appartiene a root, è leggibile dal gruppo `dietpi` e da nessun altro (permessi 640), perché contiene password e chiave.
+- I log vanno nel journal di sistema (`journalctl -u cinegusto`), che DietPi tiene in RAM per risparmiare la scheda SD.
+- **File da Windows**: i file copiati da un PC Windows possono avere fine riga in stile Windows (CRLF), che di solito rompono gli script e le configurazioni su Linux. `install.sh` e `uninstall.sh` si correggono da soli al primo avvio, `install.sh` converte anche `.env`, e il server ignora comunque un eventuale `\r` finale nelle variabili.
+
+---
+
+## 11. API del server
+
+Tutte le risposte sono in JSON. Le chiamate POST richiedono `Content-Type: application/json` e `X-CineGusto: 1`.
+
+| Metodo | Percorso | Accesso | Descrizione |
+|---|---|---|---|
+| GET | `/api/health` | libero | `{"ok":true,"version":"1.0.0"}`, usato dall'healthcheck |
+| GET | `/api/me` | libero | se serve la password, se sei collegato, se la chiave è configurata (`key_source`: `env`/`file`) |
+| POST | `/api/login` | libero | `{"password":"…"}` → imposta il cookie. Errori: 401 password errata, 429 troppi tentativi |
+| POST | `/api/logout` | libero | cancella il cookie |
+| GET | `/api/state` | sessione | tutto lo stato: `rev`, `ratings`, `watch`, `dismissed`, `settings` |
+| POST | `/api/ops` | sessione | `{"ops":[{"c":"ratings","k":"27205","v":{…}},{"c":"watch","k":"603","v":null}]}`; `v:null` elimina. Collezioni ammesse: `ratings`, `watch`, `dismissed`, `settings`. Restituisce `{"rev":N}` |
+| POST | `/api/config` | sessione | `{"tmdb_key":"…"}`: la verifica con TMDB e la salva (stringa vuota = rimuovi). 409 se è impostata in `.env` |
+| GET | `/api/tmdb/<percorso>?…` | sessione | proxy verso `https://api.themoviedb.org/3/<percorso>` (solo i percorsi in lista bianca) |
+| GET | `/`, `/index.html`, icone, manifest | libero | file statici |
+
+---
+
+## 12. Configurazione (.env)
+
+Il file in uso è **`/opt/cinegusto/.env`**. Per modificarlo:
+
+```bash
+sudo nano /opt/cinegusto/.env
+sudo systemctl restart cinegusto
+```
+
+| Variabile | Predefinito | Descrizione |
+|---|---|---|
+| `APP_PASSWORD` | *(vuota)* | Password d'accesso. Vuota = nessuna password (sconsigliato). Evita `#`, `$` e gli spazi |
+| `TMDB_KEY` | *(vuota)* | Chiave API v3 o token v4. Se impostata, ha la precedenza su quella inserita dall'app |
+| `PORT` | `8080` | Porta su cui risponde l'app |
+| `TZ` | `Europe/Rome` | Fuso orario per i log e i nomi dei backup |
+| `SESSION_DAYS` | `365` | Durata dell'accesso su un dispositivo |
+| `BACKUP_KEEP` | `14` | Backup giornalieri da conservare (0 = nessuna pulizia) |
+| `CACHE_MB` | `16` | Memoria massima per la cache TMDB. Scendi a 8 se il Raspberry fa anche altro |
+| `LOG_REQUESTS` | `0` | `1` = registra ogni richiesta HTTP nel log |
+| `SECURE_COOKIE` | `0` | `1` solo se metti CineGusto dietro HTTPS (vedi §15) |
+| `HOST` | `0.0.0.0` | Interfaccia di ascolto (avanzato: `127.0.0.1` = solo dal Raspberry stesso) |
+| `DATA_DIR`, `PUBLIC_DIR` | impostati dal servizio | Cartella dati e cartella dei file dell'app |
+| `TMDB_API_BASE` | `https://api.themoviedb.org/3` | Indirizzo dell'API (serve solo per i test) |
+
+Cambiando password, tutti i dispositivi dovranno rifare l'accesso.
+
+---
+
+## 13. Gestione quotidiana: aggiornare, backup, log
+
+### Aggiornare a una nuova versione
+Copia il nuovo pacchetto sul Raspberry (§4) e rilancia lo script:
+```bash
+cd ~/cinegusto && sudo bash install.sh
+```
+Sostituisce l'app ma **mantiene** `/opt/cinegusto/.env` e `/opt/cinegusto/data`.
+
+### Backup
+- **Automatici** in `/opt/cinegusto/data/backups/`, uno al giorno, gli ultimi 14.
+- **Manuale completo** (dati, chiave e segreto), da fare ogni tanto e da tenere fuori dalla scheda SD:
+  ```bash
+  sudo tar czf ~/cinegusto-backup-$(date +%F).tar.gz -C /opt/cinegusto data .env
+  ```
+  Poi copialo sul PC, da PowerShell: `scp dietpi@192.168.1.50:~/cinegusto-backup-*.tar.gz .`
+- **Dall'app**: Impostazioni → Esporta backup (JSON con voti, liste e preferenze, senza chiave).
+
+Le schede SD dei Raspberry, alla lunga, si possono rovinare: un backup ogni tanto sul PC evita brutte sorprese.
+
+### Ripristinare un backup giornaliero
+```bash
+sudo systemctl stop cinegusto
+sudo cp /opt/cinegusto/data/backups/state-2026-11-28.json /opt/cinegusto/data/state.json
+sudo chown dietpi:dietpi /opt/cinegusto/data/state.json
+sudo systemctl start cinegusto
+```
+
+### Ripristinare un backup completo (anche su una scheda SD nuova)
+Installa prima CineGusto (§5), poi:
+```bash
+sudo systemctl stop cinegusto
+sudo tar xzf ~/cinegusto-backup-AAAA-MM-GG.tar.gz -C /opt/cinegusto
+sudo chown -R dietpi:dietpi /opt/cinegusto/data
+sudo systemctl start cinegusto
+```
+
+### Log
+```bash
+journalctl -u cinegusto -f            # in tempo reale
+journalctl -u cinegusto -n 100        # ultime 100 righe
+```
+
+### Disinstallare
+```bash
+cd ~/cinegusto
+sudo bash uninstall.sh            # rimuove il servizio e l'app, tiene data/ e .env
+sudo bash uninstall.sh --tutto    # rimuove TUTTO, dati compresi
+```
+
+---
+
+## 14. Risoluzione dei problemi
+
+| Sintomo | Causa probabile e soluzione |
+|---|---|
+| Il browser non apre la pagina | Controlla che il servizio sia attivo (`systemctl status cinegusto`), che IP e porta siano giusti (`hostname -I`) e che il dispositivo sia sulla stessa rete (non sulla rete ospiti del router). Se hai un firewall attivo (`ufw`): `sudo ufw allow 8080/tcp` |
+| `install.sh` termina con "Il servizio non risponde ancora" | Guarda il motivo con `journalctl -u cinegusto -n 50`. Spesso è la porta già usata da un altro programma: cambia `PORT` in `.env` e riavvia |
+| Nei log: "La cartella dati … non è scrivibile" | `sudo chown -R dietpi:dietpi /opt/cinegusto/data` |
+| `$'\r': command not found` o simili | Fine riga di Windows in uno script copiato a mano: `sed -i 's/\r$//' nomefile.sh` e rilancia. `install.sh` e `uninstall.sh` si correggono da soli |
+| La password giusta non funziona | Controlla il file in uso con `sudo cat /opt/cinegusto/.env`: niente virgolette, niente spazi, niente `#` o `$`. Dopo una modifica serve `sudo systemctl restart cinegusto` |
+| "Chiave TMDB non valida" | Ricopia la chiave senza spazi in `/opt/cinegusto/.env` (oppure inseriscila dall'app) e verifica su themoviedb.org che sia attiva |
+| "Il Raspberry non riesce a raggiungere TMDB" | Il Raspberry non ha accesso a internet o il DNS non risponde: prova `curl -I https://api.themoviedb.org` sul Raspberry |
+| "Troppi tentativi" | Aspetta il tempo indicato: il blocco riguarda solo l'IP che ha sbagliato |
+| Locandine che non compaiono | Le carica il dispositivo direttamente da `image.tmdb.org`: controlla che il dispositivo navighi e che un ad-blocker (anche Pi-hole) non blocchi quel dominio |
+| Pochi consigli o nessuno | Con "Solo sulle mie piattaforme" e poche piattaforme selezionate i risultati si riducono: aggiungine o disattiva il filtro. Più film voti, più i consigli diventano precisi |
+| "Non sincronizzato" in alto | Il Raspberry non risponde: le modifiche restano in coda e partono da sole appena torna raggiungibile |
+| L'app è lenta al primo uso | Normale sul Pi 1: la cache si riempie e le visite successive sono più rapide. Evita di tenere `LOG_REQUESTS=1` |
+| Ho dimenticato la password | Leggila o cambiala con `sudo nano /opt/cinegusto/.env`, poi `sudo systemctl restart cinegusto` |
+
+---
+
+## 15. Sicurezza e limiti noti
+
+- **Pensata per la rete di casa.** Il collegamento tra i dispositivi e il Raspberry è HTTP, quindi non cifrato: chi controlla la tua rete Wi-Fi potrebbe in teoria intercettare la password al momento dell'accesso. In una rete domestica protetta va bene così. **Non aprire la porta sul router verso internet.** Per accedere da fuori casa, la soluzione sicura è una VPN (per esempio WireGuard o Tailscale, WireGuard si installa con `dietpi-software`). Se un giorno metti CineGusto dietro un reverse proxy con HTTPS (Caddy, Nginx), imposta `SECURE_COOKIE=1`.
+- **La tua chiave TMDB è nel file `.env`**: non condividere la cartella del pacchetto così com'è. Se la chiave finisce per sbaglio in mani altrui, puoi rigenerarla da themoviedb.org.
+- **Profilo unico**: chiunque conosca la password vede e modifica gli stessi dati.
+- **Dati di TMDB**: alcune trame potrebbero non essere tradotte in italiano, e la disponibilità sulle piattaforme (fornita da JustWatch) può avere qualche giorno di ritardo rispetto ai cataloghi reali. Per la cache, una variazione può comparire nell'app fino a 6 ore dopo.
+- **Temi in inglese**: le parole chiave di TMDB esistono solo in inglese.
+- **Limiti di TMDB**: l'uso personale è gratuito. Il server rispetta i limiti di richieste (in caso di 429 rallenta e ritenta).
+- **Solo film**: le serie TV non sono incluse.
+
+---
+
+## 16. Crediti
+
+- Dati sui film, immagini e consigli: **[TMDB](https://www.themoviedb.org)**. *Questa app usa l'API di TMDB ma non è approvata né certificata da TMDB.*
+- Disponibilità sulle piattaforme: **[JustWatch](https://www.justwatch.com)**, tramite TMDB.
+- Font: Big Shoulders Display e Instrument Sans (Google Fonts).

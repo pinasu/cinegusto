@@ -1,0 +1,9 @@
+# Segreti: password e chiave TMDB reali (usa .env.example come modello)
+.env
+
+# Dati reali dell'app (state.json, config.json, secret.key, backups/)
+data/*
+!data/.gitkeep
+
+# Bytecode Python
+__pycache__/

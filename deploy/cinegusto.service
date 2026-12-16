@@ -1,0 +1,31 @@
+# CineGusto come servizio di sistema.
+# Lo installa install.sh; a mano: copialo in /etc/systemd/system/
+[Unit]
+Description=CineGusto - diario dei film e consigli
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dietpi
+Group=dietpi
+WorkingDirectory=/opt/cinegusto
+EnvironmentFile=/opt/cinegusto/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=DATA_DIR=/opt/cinegusto/data
+Environment=PUBLIC_DIR=/opt/cinegusto/public
+ExecStart=/usr/bin/python3 /opt/cinegusto/server/server.py
+Restart=on-failure
+RestartSec=5
+# Sul Pi 1 (un solo core) lascia la precedenza agli altri servizi
+Nice=5
+# Protezioni: il servizio può scrivere solo nella sua cartella dati
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/cinegusto/data
+
+[Install]
+WantedBy=multi-user.target
