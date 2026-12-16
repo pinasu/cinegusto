@@ -72,8 +72,12 @@ export async function startStack({ env = {}, dataDir } = {}) {
 }
 
 // Apre l'app e fa l'accesso dalla schermata di login, come un utente
-export async function openApp(browser, stack, hash = '') {
+export async function openApp(browser, stack, hash = '', { localStorage: ls } = {}) {
   const page = await browser.newPage();
+  if (ls) { // dati locali già presenti prima dell'avvio dell'app (es. coda di una versione precedente)
+    await page.goto(stack.base + '/favicon.svg');
+    await page.eval(`(${JSON.stringify(ls)}).forEach(([k,v])=>localStorage.setItem(k,v));true`);
+  }
   await page.goto(stack.base + '/' + hash);
   await page.waitFor("!document.getElementById('login').hidden", 10000, 'schermata di accesso');
   await page.eval(`document.getElementById('pw').value=${JSON.stringify(PASSWORD)};document.getElementById('loginF').requestSubmit();true`);

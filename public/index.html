@@ -252,17 +252,29 @@ const save=()=>{clearTimeout(saveT);saveT=setTimeout(()=>{
  const ops=diff();if(ops.length){snapTake();QUEUE.push(...ops);persistQ();flush()}},250)};
 const post=(u,b)=>fetch(u,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CineGusto':'1'},body:JSON.stringify(b)});
 function syncInd(ok){const e=document.getElementById('sync');if(e)e.classList.toggle('on',!ok)}
+// Invio a blocchi (il server accetta al massimo 5000 operazioni e 4 MB per richiesta).
+// Se il server rifiuta un blocco come non valido (400) lo si divide a metà fino a isolare
+// l'operazione colpevole, che viene scartata: ritentarla per sempre bloccherebbe la coda.
+const MAXOPS=500,MAXCHARS=1e6;
 async function flush(){
  if(flushing||!QUEUE.length)return;flushing=true;clearTimeout(flushT);flushT=null;
- const n=QUEUE.length;const m=new Map();for(const o of QUEUE.slice(0,n))m.set(o.c+'\u0000'+o.k,o);
- let ok=false;
- try{const r=await post('/api/ops',{ops:[...m.values()]});
-  if(r.status===401){showLogin();return}
-  if(r.ok){const j=await r.json();REV=j.rev;QUEUE.splice(0,n);persistQ();ok=true}
+ const m=new Map();for(const o of QUEUE)m.set(o.c+'\u0000'+o.k,o);if(m.size<QUEUE.length){QUEUE=[...m.values()];persistQ()}
+ let ok=false,lim=MAXOPS,dropped=0;
+ try{
+  while(QUEUE.length){
+   let n=0,size=0;while(n<QUEUE.length&&n<lim){size+=JSON.stringify(QUEUE[n]).length;if(n&&size>MAXCHARS)break;n++}
+   const r=await post('/api/ops',{ops:QUEUE.slice(0,n)});
+   if(r.status===401){showLogin();return}
+   if(r.status===400){if(n>1)lim=Math.ceil(n/2);else{QUEUE.splice(0,1);persistQ();dropped++;lim=MAXOPS}continue}
+   if(!r.ok)throw new Error('HTTP '+r.status);
+   const j=await r.json();REV=j.rev;QUEUE.splice(0,n);persistQ();
+  }
+  ok=true;
  }catch(e){}
  finally{flushing=false}
+ if(dropped)toast(dropped===1?'Una modifica non valida è stata scartata':dropped+' modifiche non valide sono state scartate');
  syncInd(ok);
- if(!ok)flushT=setTimeout(flush,8000);else if(QUEUE.length)flush();
+ if(!ok)flushT=setTimeout(flush,8000);
 }
 async function pull(){
  const r=await fetch('/api/state',{credentials:'same-origin',cache:'no-store'});
@@ -270,7 +282,7 @@ async function pull(){
  if(!r.ok)throw new Error('HTTP '+r.status);
  const j=await r.json();if(j.rev===REV)return false;REV=j.rev;
  S.settings=Object.assign(blank().settings,j.settings||{});for(const c of SYNC)S[c]=j[c]||{};
- for(const o of QUEUE){if(o.c==='settings')S.settings[o.k]=o.v;else if(o.v===null)delete S[o.c][o.k];else S[o.c][o.k]=o.v}
+ for(const o of QUEUE){if(o.c==='settings')S.settings[o.k]=o.v;else if(!SYNC.includes(o.c))continue;else if(o.v===null)delete S[o.c][o.k];else S[o.c][o.k]=o.v}
  snapTake();return true;
 }
 const PCM={};
@@ -645,10 +657,37 @@ async function viewSettings(v){
  if(SV.hasKey)loadProv();
 }
 function backup(){return{app:'CineGusto',v:1,exported:new Date().toISOString(),settings:S.settings,ratings:S.ratings,watch:S.watch,dismissed:S.dismissed}}
-$('#importFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const d=JSON.parse(await f.text());if(d.app!=='CineGusto')throw 0;
- const n=Object.keys(d.ratings||{}).length;Object.assign(S.ratings,d.ratings||{});Object.assign(S.watch,d.watch||{});Object.assign(S.dismissed,d.dismissed||{});
- if(d.settings){S.settings.providers=d.settings.providers||S.settings.providers;S.settings.region=d.settings.region||S.settings.region;S.settings.onlyMine=d.settings.onlyMine??S.settings.onlyMine;S.settings.provInit=true}
- S.recs=null;save();toast('Importati '+n+' film');render()}catch(x){toast('File non valido')}e.target.value=''};
+/* Backup importati: si tengono solo voci con la forma che l'app stessa salva. Una voce non
+   valida bloccherebbe la sincronizzazione (il server rifiuta chiavi vuote o lunghe) o farebbe
+   fallire profilo e consigli su tutti i dispositivi. */
+const isObj=v=>!!v&&typeof v==='object'&&!Array.isArray(v);
+const isId=k=>/^[1-9]\d{0,9}$/.test(String(k));
+const ints=a=>Array.isArray(a)?a.filter(Number.isInteger):[];
+const pairs=a=>Array.isArray(a)?a.filter(x=>Array.isArray(x)&&Number.isInteger(x[0])).map(x=>[x[0],String(x[1]??'')]):[];
+const slims=a=>Array.isArray(a)?a.filter(m=>isObj(m)&&isId(m.id)).map(m=>({id:+m.id,title:String(m.title??''),date:String(m.date??''),poster:String(m.poster??''),g:ints(m.g),va:+m.va||0,vc:+m.vc||0})):[];
+function cleanItem(k,v,rating){
+ if(!isId(k)||!isObj(v))return null;
+ const o={...v,id:+k};
+ for(const f of['title','date','poster','note'])if(f in o)o[f]=String(o[f]??'');
+ if('g' in o)o.g=ints(o.g);
+ for(const f of['at','va'])if(f in o)o[f]=+o[f]||0;
+ if(rating){
+  if(![1,2,3,4,5].includes(+o.stars))return null;o.stars=+o.stars;
+  if('d' in o){const d=o.d;if(isObj(d))o.d={g:ints(d.g),kw:pairs(d.kw),dir:pairs(d.dir),cast:pairs(d.cast),rec:slims(d.rec),sim:slims(d.sim),rt:+d.rt||0};else delete o.d}
+ }
+ return o;
+}
+function cleanBackup(d){
+ const out={ratings:{},watch:{},dismissed:{},bad:0};
+ for(const[c,rating]of[['ratings',true],['watch',false]])for(const[k,v]of Object.entries(isObj(d[c])?d[c]:{})){const o=cleanItem(k,v,rating);if(o)out[c][k]=o;else out.bad++}
+ for(const k of Object.keys(isObj(d.dismissed)?d.dismissed:{}))if(isId(k))out.dismissed[k]=1;else out.bad++;
+ return out;
+}
+$('#importFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const d=JSON.parse(await f.text());if(!isObj(d)||d.app!=='CineGusto')throw 0;
+ const c=cleanBackup(d),n=Object.keys(c.ratings).length;Object.assign(S.ratings,c.ratings);Object.assign(S.watch,c.watch);Object.assign(S.dismissed,c.dismissed);
+ const ds=d.settings;
+ if(isObj(ds)){const pv=ints(ds.providers);if(Array.isArray(ds.providers))S.settings.providers=pv;if(/^[A-Z]{2}$/.test(ds.region))S.settings.region=ds.region;if(typeof ds.onlyMine==='boolean')S.settings.onlyMine=ds.onlyMine;S.settings.provInit=true}
+ S.recs=null;save();toast('Importati '+n+' film'+(c.bad?' ('+c.bad+' voci non valide ignorate)':''));render()}catch(x){toast('File non valido')}e.target.value=''};
 async function loadProv(){
  const out=$('#pOut');if(!out)return;
  try{if(!PROVLIST){const r=await api('/watch/providers/movie',{watch_region:S.settings.region});PROVLIST=r.results.sort((a,b)=>(a.display_priorities?.[S.settings.region]??a.display_priority)-(b.display_priorities?.[S.settings.region]??b.display_priority))}

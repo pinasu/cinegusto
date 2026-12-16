@@ -55,6 +55,19 @@ describe('sincronizzazione', { skip }, () => {
     } finally { await p.close(); await s.stop(); }
   });
 
+  test('una coda locale con operazioni rifiutate dal server (salvata da una versione precedente) non blocca le altre', async () => {
+    const s = await startStack();
+    const queue = [{ c: 'ratings', k: '', v: { id: 0, stars: 5 } }, { c: 'watch', k: '603', v: { id: 603, title: 'Matrix', at: 1 } },
+      { c: 'altro', k: '1', v: 1 }, { c: 'dismissed', k: '42', v: 1 }];
+    const p = await openApp(browser, s, '#impostazioni', { localStorage: [['cinegusto_queue', JSON.stringify(queue)]] });
+    try {
+      const st = await until(async () => { const st = await s.api.state(); return st.watch['603'] && st.dismissed['42'] && st; }, 15000, 'operazioni valide arrivate');
+      assert.equal(st.watch['603'].title, 'Matrix');
+      await until(async () => p.eval("localStorage.getItem('cinegusto_queue')==='[]'"), 5000, 'coda svuotata');
+      await p.waitFor("!document.getElementById('sync').classList.contains('on')", 5000, 'sincronizzato');
+    } finally { await p.close(); await s.stop(); }
+  });
+
   test('importare un backup voluminoso (1200 voti, oltre 4 MB, e 6000 scartati) arriva tutto al server', async () => {
     const s = await startStack();
     const p = await openApp(browser, s, '#impostazioni');
