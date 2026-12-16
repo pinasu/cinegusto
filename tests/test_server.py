@@ -535,6 +535,27 @@ class TestProxyTMDB(BaseTMDB):
         self.assertEqual(json.loads(plain.decode()), compressed)
         self.assertEqual(self.tmdb.stats["requests"], 1, "la seconda richiesta arriva dalla cache")
 
+    def test_tmdb_senza_compressione(self):
+        plain = FakeTMDB.start(gzip_enabled=False)
+        self.addCleanup(plain.stop)
+        srv = ServerProcess(plain)
+        self.addCleanup(srv.cleanup)
+        srv.login()
+        st, h, body = srv.request("GET", DETAIL % 5, gzip_ok=True)
+        self.assertEqual((st, h.get("content-encoding")), (200, "gzip"))
+        st, h, body2 = srv.request("GET", DETAIL % 5)
+        self.assertEqual(json.loads(gzip.decompress(body).decode()), json.loads(body2.decode()))
+        st, h, small = srv.request("GET", "/api/tmdb/configuration", gzip_ok=True)
+        self.assertEqual((st, h.get("content-encoding")), (200, None))
+        self.assertIn("images", json.loads(small.decode()))
+
+    def test_indirizzo_tmdb_non_valido_senza_chiave_nel_log(self):
+        srv = self.start(env={"TMDB_API_BASE": self.tmdb.base_url.replace("/3", "/ 3")})
+        srv.login()
+        self.assertEqual(srv.json("GET", "/api/tmdb/configuration"), (502, {"error": "tmdb_config"}))
+        self.assertNotIn(FAKE_V3_KEY, srv.log())
+        self.assertNotIn("Traceback", srv.log())
+
     def test_cache_contiene_piu_schede(self):
         srv = self.start(env={"CACHE_MB": "2"})
         srv.login()

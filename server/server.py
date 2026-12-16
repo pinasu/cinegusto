@@ -20,6 +20,7 @@ Configurazione tramite variabili d'ambiente: vedi README.md o .env.example.
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import logging
 import os
@@ -49,7 +50,7 @@ HOST = os.environ.get("HOST", "0.0.0.0").strip() or "0.0.0.0"
 PORT = int(os.environ.get("PORT", "8080").strip() or "8080")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip("\r\n")  # \r: file .env salvati da Windows
 ENV_TMDB_KEY = os.environ.get("TMDB_KEY", "").strip()
-TMDB_API = os.environ.get("TMDB_API_BASE", "https://api.themoviedb.org/3").rstrip("/")
+TMDB_API = os.environ.get("TMDB_API_BASE", "https://api.themoviedb.org/3").strip().rstrip("/")
 SESSION_DAYS = int(os.environ.get("SESSION_DAYS", "365").strip() or "365")
 BACKUP_KEEP = int(os.environ.get("BACKUP_KEEP", "14").strip() or "14")
 CACHE_MB = float(os.environ.get("CACHE_MB", "16").strip() or "16")
@@ -390,6 +391,8 @@ ALLOWED_TMDB = re.compile(
     r"^/(?:movie/\d+(?:/(?:watch/providers|recommendations|similar|credits|keywords|videos))?"
     r"|search/(?:movie|keyword)|discover/movie|watch/providers/movie|genre/movie/list|configuration)$"
 )
+# sottorisorse che l'app chiede insieme alla scheda di un film (append_to_response)
+ALLOWED_APPEND = {"credits", "keywords", "watch/providers", "recommendations", "similar", "videos"}
 
 
 class TMDBError(Exception):
@@ -399,6 +402,10 @@ class TMDBError(Exception):
 
 
 class TMDBProxy:
+    """Le risposte vengono chieste a TMDB compresse (gzip) e restano compresse in
+    cache: la cache contiene circa 5 volte più schede e le risposte ai browser
+    non vanno ricompresse a ogni richiesta."""
+
     def __init__(self, config):
         self.config = config
         self.cache = OrderedDict()
@@ -426,37 +433,41 @@ class TMDBProxy:
             hit = self.cache.get(k)
             if hit and hit[0] > time.time():
                 self.cache.move_to_end(k)
-                return hit[1]
+                return hit[1], hit[2]
             if hit:
                 self.size -= len(hit[1])
                 del self.cache[k]
         return None
 
-    def _put(self, k, body, ttl):
+    def _put(self, k, body, gz, ttl):
         if len(body) > self.max // 4:
             return
         with self.lock:
             if k in self.cache:
                 self.size -= len(self.cache[k][1])
-            self.cache[k] = (time.time() + ttl, body)
+            self.cache[k] = (time.time() + ttl, body, gz)
             self.size += len(body)
             while self.size > self.max and self.cache:
-                _, (_, b) = self.cache.popitem(last=False)
-                self.size -= len(b)
+                _, old = self.cache.popitem(last=False)
+                self.size -= len(old[1])
 
     def fetch(self, path, query, key=None, use_cache=True):
+        """Restituisce (corpo, compresso): compresso=True se il corpo è in gzip."""
         if not ALLOWED_TMDB.match(path):
             raise TMDBError(404, "path_not_allowed")
+        for a, b in query:
+            if a == "append_to_response" and not set(b.split(",")) <= ALLOWED_APPEND:
+                raise TMDBError(404, "path_not_allowed")
         key = key or self.config.tmdb_key()
         if not key:
             raise TMDBError(428, "nokey")
         params = sorted((a, b) for a, b in query if a.lower() != "api_key")
         ck = path + "?" + urlencode(params)
         if use_cache:
-            body = self._get_cached(ck)
-            if body is not None:
-                return body
-        headers = {"Accept": "application/json", "User-Agent": "CineGusto/" + VERSION}
+            hit = self._get_cached(ck)
+            if hit is not None:
+                return hit
+        headers = {"Accept": "application/json", "Accept-Encoding": "gzip", "User-Agent": "CineGusto/" + VERSION}
         if len(key) > 60:  # token v4 "di accesso in lettura"
             headers["Authorization"] = "Bearer " + key
         else:  # chiave API v3
@@ -466,8 +477,7 @@ class TMDBProxy:
             try:
                 with urlopen(Request(url, headers=headers), timeout=15) as r:
                     body = r.read()
-                    if r.headers.get("Content-Encoding") == "gzip":
-                        body = gzip.decompress(body)
+                    enc = (r.headers.get("Content-Encoding") or "identity").strip().lower()
                 break
             except HTTPError as e:
                 if e.code == 429 and attempt < 2:
@@ -478,15 +488,26 @@ class TMDBProxy:
                 if e.code == 404:
                     raise TMDBError(404, "tmdb_404")
                 raise TMDBError(502, "tmdb_http_%d" % e.code)
-            except (URLError, OSError) as e:
+            except (http.client.InvalidURL, ValueError):
+                # URL o intestazione non validi: il messaggio dell'eccezione conterrebbe
+                # l'indirizzo completo con la chiave, quindi non va nel log
+                log.error("Richiesta a TMDB non valida: controlla TMDB_API_BASE e TMDB_KEY")
+                raise TMDBError(502, "tmdb_config")
+            except (URLError, OSError, http.client.HTTPException) as e:
                 if attempt < 1:
                     time.sleep(1)
                     continue
-                log.warning("TMDB non raggiungibile: %s", e)
+                # solo il motivo (es. "Connection refused"), mai l'URL che contiene la chiave
+                log.warning("TMDB non raggiungibile: %s", getattr(e, "reason", None) or type(e).__name__)
                 raise TMDBError(504, "tmdb_unreachable")
+        if enc not in ("gzip", "identity"):
+            raise TMDBError(502, "tmdb_encoding")
+        gz = enc == "gzip"
+        if not gz and len(body) > 1024:
+            body, gz = gzip.compress(body, 6), True
         if use_cache:
-            self._put(ck, body, self.ttl(path))
-        return body
+            self._put(ck, body, gz, self.ttl(path))
+        return body, gz
 
 
 # --------------------------------------------------------------------------
@@ -600,10 +621,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("X-Frame-Options", "DENY")
 
-    def send_bytes(self, status, body, ctype="application/json", extra=None, compressible=True):
-        gz = compressible and len(body) > 1024 and "gzip" in self.headers.get("Accept-Encoding", "")
-        if gz:
-            body = gzip.compress(body, 5)
+    def send_bytes(self, status, body, ctype="application/json", extra=None, compressible=True, gzipped=False):
+        """gzipped=True: body è già compresso (risposte TMDB in cache, stato)."""
+        accepts = "gzip" in self.headers.get("Accept-Encoding", "")
+        gz = gzipped
+        if gz and not accepts:
+            body, gz = gzip.decompress(body), False
+        elif not gz and compressible and len(body) > 1024 and accepts:
+            body, gz = gzip.compress(body, 5), True
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -683,10 +708,10 @@ class Handler(BaseHTTPRequestHandler):
                 if path.startswith("/api/tmdb/"):
                     tpath = path[len("/api/tmdb"):]
                     try:
-                        body = APP.tmdb.fetch(tpath, parse_qsl(url.query, keep_blank_values=False))
+                        body, gz = APP.tmdb.fetch(tpath, parse_qsl(url.query, keep_blank_values=False))
                     except TMDBError as e:
                         return self.send_json(e.status, {"error": e.code})
-                    return self.send_bytes(200, body, extra={"Cache-Control": "private, max-age=300"})
+                    return self.send_bytes(200, body, extra={"Cache-Control": "private, max-age=300"}, gzipped=gz)
                 return self.send_json(404, {"error": "not_found"})
             # file statici
             name, f = APP.static.get(path)
