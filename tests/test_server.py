@@ -249,6 +249,13 @@ class TestPersistenza(unittest.TestCase):
         st.flush()
         self.assertEqual(json.loads(read(self.state_path()))["ratings"]["1"]["stars"], 5)
 
+    def test_bom_di_windows_accettato(self):
+        with open(self.state_path(), "wb") as f:
+            f.write(b"\xef\xbb\xbf" + json.dumps({"rev": 7, "dismissed": {"3": 1}}).encode())
+        st = self.mod.Store()
+        self.assertEqual((st.state["rev"], st.state["dismissed"]), (7, {"3": 1}))
+        self.assertEqual(self.corrupt_files(), [])
+
     def test_config_inatteso_non_impedisce_l_avvio(self):
         write(os.path.join(self.data, "config.json"), "[]")
         cfg = self.mod.Config()

@@ -74,19 +74,59 @@ def atomic_write(path, data_bytes):
     os.replace(tmp, path)
 
 
+def aside_name(path):
+    """Nome libero per mettere da parte un file danneggiato: <file>.corrupt-<ora>."""
+    base = name = path + ".corrupt-%d" % int(time.time())
+    n = 1
+    while os.path.exists(name):
+        n += 1
+        name = "%s-%d" % (base, n)
+    return name
+
+
+def stop_startup(path, e):
+    """Errore di lettura (permessi, scheda SD): il file non va toccato né sostituito
+    con uno vuoto, che al primo salvataggio cancellerebbe i dati. Meglio non partire:
+    systemd riprova ogni 5 secondi e il motivo resta nel log."""
+    log.error("Non riesco a leggere %s (%s): CineGusto non parte per non sovrascriverlo.", path, e)
+    if isinstance(e, PermissionError) and hasattr(os, "getuid"):
+        log.error("Soluzione: sudo chown -R %d:%d %s", os.getuid(), os.getgid(), DATA_DIR)
+    raise SystemExit(1)
+
+
 def read_json(path, default):
+    """Legge un file JSON che deve contenere un oggetto. Se manca restituisce default;
+    se è danneggiato (o non è un oggetto) lo rinomina in .corrupt-<ora> e restituisce
+    default; se non si riesce a leggerlo o a rinominarlo ferma l'avvio."""
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+        with open(path, "rb") as f:
+            raw = f.read()
     except FileNotFoundError:
         return default
-    except (ValueError, OSError) as e:
-        log.error("File %s illeggibile (%s): lo rinomino in .corrupt e riparto", path, e)
+    except OSError as e:
+        stop_startup(path, e)
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))  # -sig: accetta il BOM di alcuni editor
+        if not isinstance(data, dict):
+            raise ValueError("contenuto inatteso: %s invece di un oggetto JSON" % type(data).__name__)
+        return data
+    except (ValueError, RecursionError) as e:
+        bad = aside_name(path)
+        log.error("File %s danneggiato (%s): lo rinomino in %s e riparto", path, e, os.path.basename(bad))
         try:
-            os.replace(path, path + ".corrupt-%d" % int(time.time()))
-        except OSError:
-            pass
+            os.replace(path, bad)
+        except OSError as e2:
+            stop_startup(path, e2)
         return default
+
+
+def as_rev(v):
+    """Numero di revisione valido (intero >= 0) oppure None."""
+    try:
+        r = int(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return r if r >= 0 else None
 
 
 # --------------------------------------------------------------------------
@@ -111,10 +151,27 @@ class Store:
         self.backup_dir = os.path.join(DATA_DIR, "backups")
         os.makedirs(self.backup_dir, exist_ok=True)
         st = read_json(self.path, {})
-        self.state = {"rev": int(st.get("rev", 0))}
+        bad = []
+        rev = as_rev(st.get("rev", 0))
+        if rev is None:
+            bad.append("rev")
+        self.state = {"rev": rev or 0}
         for c in COLLECTIONS:
             v = st.get(c)
-            self.state[c] = v if isinstance(v, dict) else {}
+            if not isinstance(v, dict):
+                if v is not None:
+                    bad.append(c)
+                v = {}
+            self.state[c] = v
+        if bad:
+            # si tiene quello che è valido, ma prima si mette da parte una copia intera
+            keep = aside_name(self.path)
+            log.error("state.json: valori non validi in %s, li azzero (copia dell'originale in %s)",
+                      ", ".join(bad), os.path.basename(keep))
+            try:
+                shutil.copyfile(self.path, keep)
+            except OSError as e:
+                stop_startup(self.path, e)
         self.dirty = False
 
     def dump(self):
@@ -192,6 +249,10 @@ class Config:
             with open(sp, "rb") as f:
                 self.secret = f.read().strip()
         except FileNotFoundError:
+            self.secret = b""
+        except OSError as e:
+            stop_startup(sp, e)
+        if not self.secret:  # mancante o vuoto: le sessioni vanno firmate con un segreto vero
             self.secret = secrets.token_hex(32).encode()
             atomic_write(sp, self.secret)
             try:
@@ -199,13 +260,17 @@ class Config:
             except OSError:
                 pass
 
+    def _file_key(self):
+        k = self.data.get("tmdb_key")
+        return k if isinstance(k, str) else ""
+
     def tmdb_key(self):
-        return ENV_TMDB_KEY or self.data.get("tmdb_key", "")
+        return ENV_TMDB_KEY or self._file_key()
 
     def key_source(self):
         if ENV_TMDB_KEY:
             return "env"
-        return "file" if self.data.get("tmdb_key") else ""
+        return "file" if self._file_key() else ""
 
     def set_tmdb_key(self, key):
         with self.lock:
