@@ -26,13 +26,13 @@ LAYOUT: barra in alto su desktop, navigazione in basso su telefono, griglia flui
 --bg:light-dark(#f4efe8,#10151b);--panel:light-dark(#ffffff,#19212a);--panel2:light-dark(#ebe4da,#222c37);
 --ink:light-dark(#1c1a18,#f0eae2);--mute:light-dark(#6b645c,#9ba6b1);--line:light-dark(#ddd4c8,#2c3743);
 --acc:#d93a32;--acc-ink:#fff;--teal:light-dark(#17607d,#6dbad9);--gold:#f2b632;--ok:light-dark(#1d7a4a,#5fd39a);
---err:light-dark(#b42f28,#ff8178)}
-:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+--err:light-dark(#b42f28,#ff8178);
+--star:light-dark(#a87400,#f2b632);--star-off:light-dark(#8a8076,#6a7988)}
 /* browser senza light-dark() (Safari prima della 17.5, Chrome prima della 123, Firefox prima della 120):
    gli stessi colori con la media query, altrimenti la pagina resterebbe senza sfondi né colori */
 @supports not (color:light-dark(#000,#fff)){
-:root{--bg:#f4efe8;--panel:#ffffff;--panel2:#ebe4da;--ink:#1c1a18;--mute:#6b645c;--line:#ddd4c8;--teal:#17607d;--ok:#1d7a4a;--err:#b42f28}
-@media(prefers-color-scheme:dark){:root{--bg:#10151b;--panel:#19212a;--panel2:#222c37;--ink:#f0eae2;--mute:#9ba6b1;--line:#2c3743;--teal:#6dbad9;--ok:#5fd39a;--err:#ff8178}}
+:root{--bg:#f4efe8;--panel:#ffffff;--panel2:#ebe4da;--ink:#1c1a18;--mute:#6b645c;--line:#ddd4c8;--teal:#17607d;--ok:#1d7a4a;--err:#b42f28;--star:#a87400;--star-off:#8a8076}
+@media(prefers-color-scheme:dark){:root{--bg:#10151b;--panel:#19212a;--panel2:#222c37;--ink:#f0eae2;--mute:#9ba6b1;--line:#2c3743;--teal:#6dbad9;--ok:#5fd39a;--err:#ff8178;--star:#f2b632;--star-off:#6a7988}}
 }
 *{box-sizing:border-box;min-width:0}
 html{scroll-padding-top:80px}
@@ -107,8 +107,8 @@ label.f{display:block;font-weight:600;font-size:14px;margin:0 0 6px}
 .acts .btn{flex:1;min-height:36px;font-size:13.5px;padding:0 8px;border-radius:10px}
 .acts .x{flex:0 0 36px}
 .stars{display:inline-flex;gap:0}
-.stars button{background:none;border:0;padding:4px 2px;font-size:24px;line-height:1;color:var(--line);min-width:30px;min-height:36px}
-.stars button.on{color:var(--gold)}
+.stars button{background:none;border:0;padding:4px 2px;font-size:24px;line-height:1;color:var(--star-off);min-width:30px;min-height:36px}
+.stars button.on{color:var(--star)}
 .stars.big button{font-size:34px;min-width:42px;min-height:44px}
 .stars button:hover{transform:scale(1.15)}
 /* lists */

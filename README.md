@@ -356,7 +356,7 @@ La pagina viene servita con una **Content-Security-Policy** restrittiva: script 
 - **Un solo file**, `index.html`, in **JavaScript puro** (nessun framework, nessuna compilazione). È facile da leggere e da modificare, e il server lo tiene in memoria anche compresso (gzip): circa 26 KB trasferiti.
 - **Router basato su `#hash`** (`#per-te`, `#esplora`, `#visti`, `#da-vedere`, `#gusti`, `#impostazioni`): ogni sezione ha un suo indirizzo e il tasto Indietro funziona.
 - **Responsivo**: barra in alto su schermi larghi, barra in basso su telefono (sotto gli 820 px), griglia di locandine fluida. Rispetta il tema chiaro o scuro del sistema (`prefers-color-scheme`), anche sui browser meno recenti che non conoscono `light-dark()`, e la preferenza per le animazioni ridotte.
-- **Accessibile**: si usa da tastiera e con i lettori di schermo; la scheda del film tiene il focus al suo interno, si chiude con Esc e restituisce il focus alla locandina da cui è stata aperta; stelle, filtri e messaggi annunciano il loro stato.
+- **Accessibile**: si usa da tastiera e con i lettori di schermo; la scheda del film tiene il focus al suo interno, si chiude con Esc e restituisce il focus alla locandina da cui è stata aperta; stelle, filtri e messaggi annunciano il loro stato. Le stelle piene e vuote hanno un contrasto di almeno 3:1 con lo sfondo in entrambi i temi.
 - **Prestazioni**: locandine con `loading="lazy"`, loghi delle piattaforme caricati 6 alla volta, cache in memoria delle schede (solo i campi usati) e della disponibilità, `ETag` e `Cache-Control` per i file statici.
 - **Manifest web** e icone: puoi installarla sulla schermata Home.
 

@@ -1,9 +1,12 @@
 // Interfaccia: risposte asincrone fuori ordine, focus e accessibilità, stati di errore.
 import assert from 'node:assert/strict';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { findChrome, launch, sleep } from './cdp.mjs';
 import { fakeRating } from './data.mjs';
-import { openApp, startStack } from './stack.mjs';
+import { ROOT, openApp, startStack } from './stack.mjs';
 
 const skip = findChrome() ? false : 'Chrome/Chromium non trovato (imposta CHROME_BIN)';
 const TITLES = "[...document.querySelectorAll('#obOut .card h3')].map(e=>e.textContent).join('|')";
@@ -177,5 +180,39 @@ describe('interfaccia', { skip }, () => {
       assert.ok(sig.endsWith('falseIT'), 'i consigli mostrati sono calcolati con il filtro spento (firma: ' + sig.slice(-12) + ')');
       assert.equal(await p.eval("document.getElementById('onlyMine').checked"), false);
     } finally { await p.close(); await s.stop(); }
+  });
+
+  // UI-11: stelle piene e vuote distinguibili (contrasto >= 3:1, WCAG 1.4.11) nei due temi,
+  // anche nei browser senza light-dark() (simulati rendendo la funzione sconosciuta)
+  test('stelle del voto: contrasto sufficiente nei temi chiaro e scuro, anche su browser vecchi', async () => {
+    const lum = (rgb) => { const [r, g, b] = rgb.match(/[\d.]+/g).slice(0, 3).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+    const html = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
+    const old = html.replace(/<style>[\s\S]*<\/style>/, (css) => css.replaceAll('light-dark(', 'xlight-dark('));
+    const probe = `(()=>{document.body.insertAdjacentHTML('beforeend','<div class="panel" id="tp"><div class="stars"><button class="on">★</button><button>★</button></div></div>');
+      const st=getComputedStyle,b=document.querySelectorAll('#tp .stars button');
+      return {on:st(b[0]).color,off:st(b[1]).color,panel:st(document.getElementById('tp')).backgroundColor,bg:st(document.body).backgroundColor}})()`;
+    for (const [name, page] of [['attuale', html], ['vecchio', old]]) {
+      const pub = mkdtempSync(join(tmpdir(), 'cg-stelle-'));
+      cpSync(join(ROOT, 'public'), pub, { recursive: true });
+      writeFileSync(join(pub, 'index.html'), page);
+      const s = await startStack({ env: { PUBLIC_DIR: pub } });
+      try {
+        for (const scheme of ['light', 'dark']) {
+          const p = await browser.newPage();
+          try {
+            await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+            await p.goto(s.base + '/');
+            await p.waitFor("!document.getElementById('login').hidden", 8000, 'pagina di accesso');
+            const c = await p.eval(probe);
+            for (const bg of [c.panel, c.bg]) {
+              for (const k of ['on', 'off']) {
+                assert.ok(ratio(c[k], bg) >= 3, `${name}/${scheme}: stella ${k} ${c[k]} su ${bg} = ${ratio(c[k], bg).toFixed(2)}:1`);
+              }
+            }
+          } finally { await p.close(); }
+        }
+      } finally { await s.stop(); rmSync(pub, { recursive: true, force: true }); }
+    }
   });
 });
