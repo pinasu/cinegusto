@@ -470,6 +470,8 @@ sudo bash uninstall.sh            # rimuove il servizio e l'app, tiene data/ e .
 sudo bash uninstall.sh --tutto    # rimuove TUTTO, dati compresi
 ```
 
+Prima di cancellare, `--tutto` salva dati e `.env` in `~/cinegusto-dati-AAAA-MM-GG-hhmmss.tar.gz` (leggibile solo da te, perché contiene la password); se la copia non riesce non cancella nulla. Si ripristina come un backup completo (sopra). Quando non ti serve più, cancellala.
+
 ---
 
 ## 14. Risoluzione dei problemi

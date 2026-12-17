@@ -141,5 +141,68 @@ class TestScript(unittest.TestCase):
         self.assertNotIn("Unknown", r.stdout.decode())
 
 
+# ---------------------------------------------------------------------------
+# DEP-08: uninstall.sh --tutto salva dati e configurazione prima di cancellare
+# ---------------------------------------------------------------------------
+HOME_LOOKUP = 'getent passwd "${SUDO_USER:-root}" | cut -d: -f6'
+
+
+def tutto_block():
+    s = read(UNINSTALL)
+    a = s.index('if [ "${1:-}" = "--tutto" ]; then\n')
+    body = s[a:s.index("\nelse\n", a)] + "\nfi\n"
+    return body.replace('"${1:-}"', '"--tutto"')
+
+
+@unittest.skipUnless(BASH, "bash non disponibile")
+class TestDisinstallaTutto(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.dest = os.path.join(self.d, "opt")
+        self.home = os.path.join(self.d, "home")
+        os.makedirs(os.path.join(self.dest, "data", "backups"))
+        os.makedirs(self.home)
+        with open(os.path.join(self.dest, "data", "state.json"), "w") as f:
+            f.write('{"rev": 3}')
+        with open(os.path.join(self.dest, ".env"), "w") as f:
+            f.write("APP_PASSWORD=finta\n")
+
+    def run_block(self, home):
+        code = tutto_block()
+        self.assertIn(HOME_LOOKUP, code)
+        return run_bash(code.replace(HOME_LOOKUP, 'echo "$CASA"'), DEST=self.dest, CASA=home)
+
+    def test_copia_prima_di_cancellare(self):
+        import tarfile
+        r = self.run_block(self.home)
+        self.assertEqual(r.returncode, 0, r.stdout.decode())
+        self.assertFalse(os.path.exists(self.dest))
+        files = [f for f in os.listdir(self.home) if f.startswith("cinegusto-dati-") and f.endswith(".tar.gz")]
+        self.assertEqual(len(files), 1, files)
+        path = os.path.join(self.home, files[0])
+        self.assertEqual(os.stat(path).st_mode & 0o077, 0, "la copia contiene la password: solo il proprietario")
+        with tarfile.open(path) as t:
+            names = t.getnames()
+            self.assertIn("data/state.json", names)
+            self.assertIn(".env", names)
+            self.assertEqual(t.extractfile("data/state.json").read(), b'{"rev": 3}')
+        self.assertIn(files[0], r.stdout.decode())
+
+    def test_se_la_copia_fallisce_non_cancella_nulla(self):
+        r = self.run_block(os.path.join(self.d, "non-esiste"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.exists(os.path.join(self.dest, "data", "state.json")))
+        self.assertIn("non cancello nulla", r.stdout.decode())
+
+    def test_senza_dati_cancella_senza_copia(self):
+        shutil.rmtree(os.path.join(self.dest, "data"))
+        os.remove(os.path.join(self.dest, ".env"))
+        r = self.run_block(self.home)
+        self.assertEqual(r.returncode, 0, r.stdout.decode())
+        self.assertFalse(os.path.exists(self.dest))
+        self.assertEqual(os.listdir(self.home), [])
+
+
 if __name__ == "__main__":
     unittest.main()
