@@ -11,8 +11,9 @@
 ### Esito
 
 - **41 problemi confermati** e riprodotti: 6 di priorità Alta, 21 Media, 14 Bassa.
-- **36 corretti**, ciascuno con commit e test. **5 in sospeso** perché richiedono una tua decisione (§4).
-- **Test automatici**: 48 test Python e 21 test nel browser. Sul codice originale ne falliscono 29 e 19, cioè quelli che documentano i problemi. Sul codice attuale passano tutti, con Python 3.12 e 3.11.
+- **40 corretti**, ciascuno con commit e test. **1 proposto** (DEP-05): le protezioni aggiuntive del servizio sono in un file facoltativo da attivare e provare sul Raspberry (§4.2).
+- **Due giri.** Nel primo ho corretto 36 problemi e lasciato 5 decisioni a te. Dopo la tua risposta ("Prosegui con le modifiche") ho applicato le opzioni raccomandate del §4: SEC-04, UI-11, UI-12, DEP-08, il file facoltativo di DEP-05 e il workflow di CI.
+- **Test automatici**: 57 test Python e 22 test nel browser. Sul codice originale ne falliscono 38 e 20, cioè quelli che documentano i problemi. Sul codice attuale passano tutti, con Python 3.12 e 3.11.
 - **Compatibilità**:
   - endpoint, risposte, struttura di `state.json` e `config.json`, formato del backup esportato, chiavi di localStorage, indirizzi `#…` e variabili d'ambiente invariati;
   - i dati e i backup della versione precedente vengono letti senza conversioni;
@@ -22,7 +23,8 @@
   - CPU del server nello stesso carico: da 1,34 a 0,37 s;
   - dati scaricati da TMDB: da 34 a 2,6 MB per 150 schede;
   - memoria JavaScript del browser: da 14,6 a 8,3 MB;
-  - pagina compressa: da 21,6 a 25,9 KB (+4,3 KB, vedi §4.7).
+  - pagina compressa: da 21,6 a 25,9 KB (+4,3 KB, vedi §4.7);
+  - il secondo giro costa circa 0,2 MB di memoria a riposo e nulla sotto carico (§3.1).
 
 ### Assunzioni
 
@@ -33,13 +35,17 @@
 3. **Misure.** Sono fatte sul PC (Intel i7-1255U, Ubuntu in WSL2). Per il Raspberry Pi 1 B+ do solo stime, sempre indicate come tali (§3.3).
 4. **TMDB reale mai contattato.** Un finto server TMDB locale (`tests/fake_tmdb.py`) riproduce struttura e dimensioni delle risposte, compresi cast, troupe e 40 paesi di disponibilità.
 5. **`.env` e la cartella `data/` reale mai letti né usati.** I test usano una cartella dati temporanea, la password fittizia `password-di-prova` e `TMDB_API_BASE` puntato al finto server.
-6. **Nel dubbio, la scelta più conservativa:**
+6. **Nel dubbio, la scelta più conservativa** (primo giro):
    - nessuna nuova variabile d'ambiente;
    - nessuna modifica al servizio systemd che non potessi provare sul Raspberry;
-   - nessun cambiamento di aspetto, salvo i colori del testo sotto il contrasto minimo WCAG di 4,5:1 (UI-10). I colori delle stelle, elemento grafico caratterizzante, li lascio decidere a te (UI-11).
+   - nessun cambiamento di aspetto, salvo i colori del testo sotto il contrasto minimo WCAG di 4,5:1 (UI-10). I colori delle stelle, elemento grafico caratterizzante, erano lasciati alla tua decisione (UI-11).
 7. **Dati illeggibili all'avvio** (permessi, scheda SD): il server ora **non parte**, invece di ripartire vuoto e sovrascrivere i dati veri. systemd ritenta ogni 5 secondi, quindi riparte da solo appena il problema è risolto. Il costo di questi tentativi sul Pi 1 è discusso in §4.2.
 8. **Messaggi nuovi** (avvisi nell'app, righe di log) in italiano, nello stile di quelli esistenti.
-9. **Numeri di riga.** Nella tabella `File:riga` si riferisce al **codice originale** (`git show d603068:<file>`). Per i problemi in sospeso, dove il codice non è cambiato, è indicata anche la riga attuale.
+9. **Numeri di riga.** Nella tabella `File:riga` si riferisce al **codice originale** (`git show d603068:<file>`). Per i problemi del secondo giro è indicata anche la riga prima della correzione.
+10. **"Prosegui con le modifiche"** l'ho inteso come: applica tutte le raccomandazioni del §4. Con due cautele:
+    - **DEP-05**: le direttive systemd non si possono provare qui su DietPi/ARMv6, e una sbagliata impedirebbe l'avvio. Sono quindi in un file facoltativo (`deploy/cinegusto-protezioni.conf`) che `install.sh` non attiva. `cinegusto.service` è invariato, e i riavvii restano come sono (opzione A);
+    - **CI**: il workflow è aggiunto anche se non so se usi GitHub. Altrove è un file inerte.
+11. **SEC-04, nuova variabile `ALLOWED_HOSTS`**: è facoltativa e vuota per impostazione predefinita, e i nomi e i valori predefiniti delle variabili esistenti non cambiano. Chi apre l'app con l'IP, con `localhost` o con il nome del Raspberry (anche `.local`) non nota differenze. Chi usa un altro nome deve aggiungerlo: README §7 e §14.
 
 ### Tabella dei problemi
 
@@ -70,8 +76,8 @@ Priorità: **Alta** = perdita di dati, sicurezza, blocco del servizio o della si
 | UI-08 | Media | Interfaccia / memoria | index.html:277,301-308 | Le schede TMDB complete restavano in memoria per sempre: +14 MB di memoria JavaScript per 150 film, pesante sui telefoni modesti. | Corretto (16ee8b5) |
 | UI-09 | Media | Interfaccia / CSS | index.html:25-29,42,155,176,183 | Colori del tema definiti solo con `light-dark()`/`color-mix()`: su Safari prima della 17.5 (iOS 16-17.4), Chrome prima della 123 e Firefox prima della 120 la pagina restava senza colori, con intestazione e schermata di accesso trasparenti. | Corretto (ab3f4ac) |
 | UI-10 | Media | Accessibilità | index.html:28,53,70,177 | Testo sotto il contrasto minimo di 4,5:1: messaggi di errore 3,6-4,0:1, sezione attiva sul telefono in tema scuro 3,6:1, tema attivo in Esplora 2,2:1. | Corretto (ab3f4ac) |
-| UI-11 | Media | Accessibilità | index.html:28,103-104 (ora 28,110-111) | Stelle piene (oro) sullo sfondo chiaro a 1,5-1,8:1, stelle vuote a 1,3-1,5:1 in entrambi i temi: sotto il 3:1 richiesto per gli elementi grafici, e lo stato si distingue solo dal colore. Correggerlo cambia l'aspetto. | In sospeso (§4.3) |
-| SEC-04 | Media | Sicurezza | server.py:476,540 (ora 707,771) | Il server risponde a qualunque nome nell'intestazione Host. **Senza password**, un sito visitato da un dispositivo di casa potrebbe leggere e modificare i dati con la tecnica del DNS rebinding (verificato: `GET /api/state` e `POST /api/ops` con Host estraneo → 200). Con la password → 401. | In sospeso (§4.1) |
+| UI-11 | Media | Accessibilità | index.html:28,103-104 (ora 28,110-111) | Stelle piene (oro) sullo sfondo chiaro a 1,5-1,8:1, stelle vuote a 1,3-1,5:1 in entrambi i temi: sotto il 3:1 richiesto per gli elementi grafici, e lo stato si distingue solo dal colore. Correzione: oro più scuro nel tema chiaro e stelle vuote più scure, solo per le stelle; il badge "voto" e gli avvisi restano come prima. | Corretto (b9fdba4) |
+| SEC-04 | Media | Sicurezza | server.py:476,540 (ora 707,771) | Il server risponde a qualunque nome nell'intestazione Host. **Senza password**, un sito visitato da un dispositivo di casa potrebbe leggere e modificare i dati con la tecnica del DNS rebinding (verificato: `GET /api/state` e `POST /api/ops` con Host estraneo → 200). Con la password → 401. Correzione: si accettano solo IP, `localhost`, il nome del Raspberry (anche `.local`) e i nomi in `ALLOWED_HOSTS`; gli altri ricevono 400. | Corretto (39e4daf) |
 | DEP-01 | Media | Script | install.sh:72 | Con un `.env` senza la riga `PORT`, `install.sh` usciva in silenzio (codice 1) subito dopo il riavvio del servizio, senza controllo di avvio né indirizzo. | Corretto (1bc8400) |
 | DEP-02 | Media | Script | install.sh:39-44 | L'aggiornamento cancellava `server/` e `public/` prima di copiarli: un errore a metà (disco pieno, connessione SSH persa) lasciava l'app rotta. | Corretto (1bc8400) |
 | SRV-05 | Bassa | Server HTTP | server.py:457-464,549-550,564-571 | Un corpo JSON valido ma diverso da un oggetto (es. `[]`) causava un 500 con traceback nel log. | Corretto (0e81c1b) |
@@ -82,12 +88,12 @@ Priorità: **Alta** = perdita di dati, sicurezza, blocco del servizio o della si
 | ENG-01 | Bassa | Motore / README | index.html:337,340,435; README.md:276-281 | Il README descriveva il motore in modo diverso dal codice: simili con /20, somma dei generi su √n, qualità oltre 80 voti. Codice invariato, README corretto. | Corretto (49cd50b) |
 | DEP-03 | Bassa | Script | install.sh:23-30; cinegusto.service:18 | `install.sh` controllava il `python3` del PATH, mentre il servizio usa `/usr/bin/python3`. | Corretto (1bc8400) |
 | DEP-04 | Bassa | Script | install.sh:75 | Con `HOST` impostato a un indirizzo specifico, il controllo di avvio interrogava 127.0.0.1 e falliva sempre. | Corretto (1bc8400) |
-| DEP-05 | Bassa | Servizio systemd | cinegusto.service:19-28 | Isolamento migliorabile, nessun limite di memoria, file dei dati creati leggibili da tutti gli utenti (umask 022: `secret.key` e `config.json` sono già 600), tentativi di riavvio senza fine se i dati non si leggono. | In sospeso (§4.2) |
+| DEP-05 | Bassa | Servizio systemd | cinegusto.service:19-28 | Isolamento migliorabile, nessun limite di memoria, file dei dati creati leggibili da tutti gli utenti (umask 022: `secret.key` e `config.json` sono già 600), tentativi di riavvio senza fine se i dati non si leggono. Proposta: protezioni in un file facoltativo, da attivare sul Raspberry; riavvii invariati (opzione A). | Proposto (82666b9, §4.2) |
 | DEP-06 | Bassa | Repository | `.gitattributes` assente | Con git per Windows (`core.autocrlf=true`) script e servizio sarebbero stati estratti con fine riga CRLF. | Corretto (4cc0b57) |
 | DEP-07 | Bassa | Configurazione | .env.example:33 | Il modello non citava `SECURE_COOKIE` e `HOST`, documentate nel README. | Corretto (4cc0b57) |
 | DOC-01 | Bassa | Documentazione | README.md:341,376 | `/api/ops` restituisce `{"ok":true,"rev":N}`, non `{"rev":N}`; l'attesa di 0,8 s vale solo per le prime 4 password errate. | Corretto (49cd50b) |
-| UI-12 | Bassa | Interfaccia / CSS | index.html:29 (ora 30) | Regole `:root[data-theme=…]` mai usate: nessun codice imposta `data-theme`. | In sospeso (§4.4) |
-| DEP-08 | Bassa | Script | uninstall.sh:11-13 | `uninstall.sh --tutto` cancella dati e configurazione senza conferma né copia di sicurezza. Il comportamento è documentato. | In sospeso (§4.5) |
+| UI-12 | Bassa | Interfaccia / CSS | index.html:29 (ora 30) | Regole `:root[data-theme=…]` mai usate: nessun codice imposta `data-theme`. Riga tolta. | Corretto (b9fdba4) |
+| DEP-08 | Bassa | Script | uninstall.sh:11-13 | `uninstall.sh --tutto` cancella dati e configurazione senza conferma né copia di sicurezza. Il comportamento è documentato. Correzione: prima di cancellare salva `~/cinegusto-dati-….tar.gz` (permessi 600); se la copia non riesce non cancella nulla. | Corretto (12e1cf6) |
 
 **Ipotesi scartate** (non confermate dalle prove):
 
@@ -112,7 +118,7 @@ Priorità: **Alta** = perdita di dati, sicurezza, blocco del servizio o della si
 Diff completo dei file dell'app:
 
 ```bash
-git diff d603068..audit/ottimizzazione -- server public install.sh .env.example .gitattributes README.md
+git diff d603068..audit/ottimizzazione -- server public install.sh uninstall.sh deploy .env.example .gitattributes .github README.md
 ```
 
 Il diff di un singolo commit si vede con `git show <commit>`.
@@ -128,7 +134,8 @@ Il diff di un singolo commit si vede con `git show <commit>`.
   - SRV-06 (6722cd4);
   - DAT-02, DAT-03 (a58c480);
   - SRV-07, SEC-02, SEC-03 (dcaefae);
-  - SRV-08 (1b5f4f3).
+  - SRV-08 (1b5f4f3);
+  - SEC-04 (39e4daf).
 
 Estratti significativi:
 
@@ -170,6 +177,16 @@ def page_csp(html):
     srcs = ["'sha256-%s'" % base64.b64encode(hashlib.sha256(js).digest()).decode("ascii")
             for js in INLINE_SCRIPT.findall(text)]
     return CSP % " ".join(srcs + ["'unsafe-inline'"])
+
+# SEC-04: DNS rebinding. Il nome resta nell'intestazione Host: solo IP, nomi del Raspberry e ALLOWED_HOSTS
+    def host_ok(self, path):
+        raw = self.headers.get("Host")
+        if not raw or "*" in ALLOWED_HOSTS:
+            return True
+        name = host_name(raw)
+        if name is None or name in OWN_HOSTS or name in ALLOWED_HOSTS:
+            return True
+        ...  # una riga di log per nome (al massimo 100 nomi), poi 400 host_not_allowed
 ```
 
 ### `public/index.html`
@@ -184,7 +201,8 @@ def page_csp(html):
   - UI-01, UI-02, UI-06, UI-07 (38ba45d);
   - UI-04, UI-05 (7481c25);
   - UI-08 (16ee8b5);
-  - UI-09, UI-10 (ab3f4ac).
+  - UI-09, UI-10 (ab3f4ac);
+  - UI-11, UI-12 (b9fdba4).
 
 Estratti significativi:
 
@@ -214,6 +232,9 @@ const img=(p,s='w342')=>typeof p==='string'&&/^\/[\w.-]+$/.test(p)?IMG+s+p:'';
   @media(prefers-color-scheme:dark){:root{--bg:#10151b; ...}} }
 /* UI-10: nuovo colore per il testo di errore, contrasto 4,9-7,6:1 */
 --err:light-dark(#b42f28,#ff8178)
+/* UI-11: variabili solo per le stelle (contrasto >= 3:1 in entrambi i temi), --gold resta per badge e avvisi */
+--star:light-dark(#a87400,#f2b632);--star-off:light-dark(#8a8076,#6a7988)
+/* UI-12: tolta  :root[data-theme=light]{…}:root[data-theme=dark]{…}  (mai attivata) */
 ```
 
 ### `install.sh`
@@ -234,9 +255,36 @@ env_val() { grep -E "^$1=" "$DEST/.env" | tail -1 | cut -d= -f2- | tr -d '[:spac
   done
 ```
 
+### `uninstall.sh`
+
+- **Perché**: DEP-08 (commit 12e1cf6). Fine riga LF mantenuti; il comportamento senza `--tutto` è invariato.
+
+```bash
+  CASA="$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)"; CASA="${CASA:-/root}"
+  COPIA="$CASA/cinegusto-dati-$(date +%Y-%m-%d-%H%M%S).tar.gz"
+  ...
+    if ! (umask 077; tar -czf "$COPIA" -C "$DEST" $COSA); then
+      rm -f "$COPIA"
+      echo "Non riesco a salvare la copia di sicurezza in $COPIA: non cancello nulla."
+      exit 1
+    fi
+  rm -rf "$DEST"
+```
+
+### `deploy/cinegusto-protezioni.conf` (nuovo, facoltativo)
+
+- **Perché**: DEP-05 (commit 82666b9). File aggiuntivo per `/etc/systemd/system/cinegusto.service.d/`, con `UMask=0077`, `MemoryMax=200M` e le protezioni del §4.2. `install.sh` non lo installa e `cinegusto.service` non è cambiato. Un test controlla con `systemd-analyze verify` che, unito al servizio, non contenga direttive sconosciute o valori non validi.
+
+### `.github/workflows/test.yml` (nuovo)
+
+- **Perché**: CI (commit dfec822). Test Python su 3.7 e 3.11, test nel browser e `shellcheck -S warning`. Si attiva solo se il progetto è su GitHub.
+
 ### `.env.example`
 
-- **Perché**: DEP-07 (commit 4cc0b57). Aggiunte, commentate, `#SECURE_COOKIE=0` e `#HOST=0.0.0.0`: i valori predefiniti non cambiano.
+- **Perché**:
+  - DEP-07 (commit 4cc0b57): aggiunte, commentate, `#SECURE_COOKIE=0` e `#HOST=0.0.0.0`;
+  - SEC-04 (commit 39e4daf): aggiunta, commentata, `#ALLOWED_HOSTS=film.casa`.
+- I valori predefiniti non cambiano.
 
 ### `.gitattributes` (nuovo)
 
@@ -244,7 +292,7 @@ env_val() { grep -E "^$1=" "$DEST/.env" | tail -1 | cut -d= -f2- | tr -d '[:spac
 
 ### `README.md`
 
-- **Perché**: ENG-01, DOC-01, più i comportamenti nuovi (commit 49cd50b).
+- **Perché**: ENG-01, DOC-01, più i comportamenti nuovi (commit 49cd50b). Nel secondo giro: SEC-04, UI-11, DEP-05, DEP-08 e CI (commit 39e4daf, b9fdba4, 82666b9, 12e1cf6, dfec822).
 - **Cosa è cambiato**:
   - formule del motore corrette;
   - risposta di `/api/ops` ed errori documentati;
@@ -259,7 +307,13 @@ env_val() { grep -E "^$1=" "$DEST/.env" | tail -1 | cut -d= -f2- | tr -d '[:spac
   - accessibilità;
   - passi di `install.sh`;
   - nuove righe in "Risoluzione dei problemi";
-  - dimensione della pagina (circa 26 KB).
+  - dimensione della pagina (circa 26 KB);
+  - secondo giro:
+    - `ALLOWED_HOSTS` (§7, §10, §11, §12, §14, §15);
+    - contrasto delle stelle;
+    - protezioni facoltative del servizio (§1, §10, §13);
+    - copia di sicurezza di `uninstall.sh --tutto` (§13);
+    - workflow nell'elenco dei file.
 
 ### `tests/` (nuova cartella, solo per il PC)
 
@@ -292,8 +346,8 @@ La colonna "Prima" usa il codice di `d603068` con gli stessi test e strumenti.
 
 | Misura | Prima (`d603068`) | Dopo | Note |
 |---|---|---|---|
-| Test Python (48) | 19 superati, 29 falliti | 48 superati (Python 3.12 e 3.11) | i test falliti prima sono quelli che documentano i problemi |
-| Test nel browser (21) | 2 superati, 19 falliti | 21 superati | i 2 superati prima sono controlli di non-regressione |
+| Test Python (57) | 19 superati, 38 falliti | 57 superati (Python 3.12 e 3.11) | i test falliti prima sono quelli che documentano i problemi |
+| Test nel browser (22) | 2 superati, 20 falliti | 22 superati | i 2 superati prima sono controlli di non-regressione |
 | Avvio fino a `/api/health` | 0,097 s | 0,095-0,099 s | mediana di 6 avvii, stesso disco |
 | Memoria del server a riposo (RSS) | 23,8 MB | 24,1 MB | |
 | Memoria dopo 500 voti + 150 schede TMDB | 56,8 MB | 43,4 MB | con Python 3.11 e 100 schede: 54,2 → 43,3 MB |
@@ -302,9 +356,19 @@ La colonna "Prima" usa il codice di `d603068` con gli stessi test e strumenti.
 | Dati scaricati da TMDB per 150 schede | 34,0 MB | 2,6 MB | ora con `Accept-Encoding: gzip` |
 | CPU per 150 risposte servite dalla cache | 0,27 s | 0,06 s | niente ricompressione |
 | `GET /api/state` con 500 voti (2,3 MB) | 59 ms a ogni richiesta | 57 ms la prima volta dopo una modifica, poi 1,2 ms | SRV-08 |
-| `index.html` | 65.028 B (21.588 compressi) | 75.259 B (25.853 compressi) | +4,3 KB trasferiti, vedi §4.7 |
+| `index.html` | 65.028 B (21.588 compressi) | 75.321 B (circa 25,9 KB compressi) | +4,3 KB trasferiti, vedi §4.7; il secondo giro aggiunge 62 B |
 | Memoria JavaScript dopo i consigli su 150 film | 14,6 MB | 8,3 MB | UI-08 |
 | `state.json` con 500 voti | 2.338.461 B | 2.338.461 B | stesso formato, byte identici |
+
+**Secondo giro, rimisurato.** Nel frattempo il `python3` di sistema di questo PC è diventato 3.14.4, e i valori assoluti cambiano. Per questo ho rimisurato le tre versioni nelle stesse condizioni (Python 3.14.4, due ripetizioni ciascuna, valori quasi identici):
+
+| Versione | Memoria a riposo | Memoria dopo il carico | CPU nel carico |
+|---|---|---|---|
+| Originale (`d603068`) | 27,5 MB | 61,6 MB | 1,08-1,11 s |
+| Fine primo giro (`b195344`) | 28,0 MB | 48,2-48,4 MB | 0,40-0,41 s |
+| Attuale | 28,1-28,2 MB | 48,3-48,4 MB | 0,43-0,48 s |
+
+Il controllo dell'intestazione Host costa circa 0,2 MB a riposo (modulo `ipaddress`); sotto carico la differenza è dentro il rumore della misura.
 
 Comandi usati (da Linux o WSL, nella cartella del progetto):
 
@@ -328,13 +392,13 @@ cd - && git worktree remove --force ../cg-prima
 
 | Elemento | Esito |
 |---|---|
-| Endpoint | Stessi percorsi. Nelle 24 prove della misura, stato, corpo, Content-Type e Cache-Control sono identici. Le uniche differenze sono di dimensione: `GET /api/state` vuoto ora è compresso (62 → 66 B, stesso contenuto) e `/api/tmdb/configuration` è compresso (139 → 113 B). Nuova risposta 503 `shutting_down` solo durante l'arresto. |
+| Endpoint | Stessi percorsi. Nelle 24 prove della misura, stato, corpo, Content-Type e Cache-Control sono identici. Le uniche differenze sono di dimensione: `GET /api/state` vuoto ora è compresso (62 → 66 B, stesso contenuto) e `/api/tmdb/configuration` è compresso (139 → 113 B). Nuova risposta 503 `shutting_down` solo durante l'arresto. Nuova risposta 400 `host_not_allowed` solo per richieste rivolte a nomi non ammessi (SEC-04). |
 | `state.json` e `config.json` | Stessa struttura. I file esistenti vengono letti (test `test_compatibilita_file_esistenti`). |
 | Backup esportato dall'app | Funzione `backup()` identica (`app`, `v:1`, `exported`, `settings`, `ratings`, `watch`, `dismissed`). L'importazione accetta i backup di prima. |
 | Backup giornalieri | Stesso nome e formato (`backups/state-AAAA-MM-GG.json`). |
 | localStorage | Stesse chiavi (`cinegusto_recs`, `cinegusto_queue`), stesso formato. Una coda salvata dalla versione precedente viene inviata (test e2e). |
 | Indirizzi `#…` | Invariati (`#per-te`, `#esplora`, `#visti`, `#da-vedere`, `#gusti`, `#impostazioni`). |
-| Variabili d'ambiente | Stessi nomi e valori predefiniti (`TestConfigurazione`). |
+| Variabili d'ambiente | Stessi nomi e valori predefiniti (`TestConfigurazione`). Una sola variabile nuova e facoltativa, `ALLOWED_HOSTS`, vuota per impostazione predefinita. |
 | Motore dei consigli | Con 150 voti: stessi film, stessi punteggi (6 decimali), stesse motivazioni, stesse card, stessa scheda film, stessi risultati in Esplora e stessa pagina Gusti prima e dopo UI-08. |
 
 ### 3.3 Stime per il Raspberry Pi 1 B+ (non misurate)
@@ -360,7 +424,8 @@ Su un Pi 1 B+ (ARMv6 a 700 MHz, un core) Python è in genere da 20 a 50 volte pi
 | Uso offline | Metti il telefono in modalità aereo (o `sudo systemctl stop cinegusto`), vota un film, poi riattiva la rete (o `sudo systemctl start cinegusto`). | Compare "Non sincronizzato" in alto; entro circa 8 s dal ritorno della rete sparisce e il voto è sul Raspberry. |
 | Due dispositivi insieme | Telefono e PC aperti: vota sul telefono, poi torna sulla scheda del PC; vota film diversi sui due quasi insieme. | Il voto del telefono compare sul PC senza ricaricare; entrambi i voti restano su tutti e due i dispositivi. |
 | Riavvio | Vota e subito dopo `sudo systemctl restart cinegusto`. | Il voto c'è ancora dopo il riavvio. |
-| Tema | Passa il telefono da tema chiaro a scuro. | Colori corretti in entrambi i temi, messaggi d'errore ben leggibili. |
+| Tema | Passa il telefono da tema chiaro a scuro. | Colori corretti in entrambi i temi, messaggi d'errore ben leggibili, stelle piene e vuote ben distinguibili (oro un po' più scuro nel tema chiaro). |
+| Nome dell'indirizzo | Apri l'app con l'IP, poi con `http://NOME-HOST.local:8080` se usi avahi, poi con gli eventuali nomi tuoi (router, Pi-hole). | Con IP e `.local` funziona. Con un nome tuo che non hai messo in `ALLOWED_HOSTS` compare "Nome non riconosciuto": aggiungilo e riavvia. |
 
 ### 3.5 Aggiornare il Raspberry, passo per passo
 
@@ -396,8 +461,11 @@ Su un Pi 1 B+ (ARMv6 a 700 MHz, un core) Python è in genere da 20 a 50 volte pi
    python3 --version                            # deve essere 3.7 o più recente
    ```
 
+   **Importante (SEC-04):** se apri l'app con un nome diverso dall'IP, da `localhost` e da `NOME-HOST.local`, per esempio un nome impostato sul router o su Pi-hole, aggiungilo prima ad `ALLOWED_HOSTS` in `/opt/cinegusto/.env`, poi `sudo systemctl restart cinegusto`. Altrimenti quel nome riceve "Nome non riconosciuto". Il nome rifiutato compare nel log: `journalctl -u cinegusto | grep Rifiutata`.
+
    Ricarica la pagina su ogni dispositivo: la nuova versione arriva da sola alla prima apertura. Le modifiche ancora in coda sui dispositivi restano valide.
 5. **Prove manuali** del §3.4.
+   - **Facoltativo, protezioni aggiuntive (DEP-05).** Attivale solo dopo che le prove manuali sono andate bene: README §13, "Protezioni aggiuntive del servizio". Se il servizio non riparte, si tolgono con due comandi indicati nello stesso paragrafo.
 6. **Facoltativo: test Python sul Raspberry** (verifica Python 3.7 e ARMv6; sul Pi 1 richiede qualche minuto): `cd ~/cinegusto && python3 -m unittest discover -s tests`. Usano porte e cartelle temporanee e non toccano il servizio né `/opt/cinegusto`. Sul Pi 1 un test con tempi stretti può fallire per lentezza: conta soprattutto che non ci siano errori di sintassi o di import.
 
 **Ritorno alla versione precedente**:
@@ -421,6 +489,10 @@ Su un Pi 1 B+ (ARMv6 a 700 MHz, un core) Python è in genere da 20 a 50 volte pi
 | `install.sh` e `uninstall.sh` completi | Per istruzione non li ho eseguiti, perché modificano un sistema reale. | Passi 3-4 del §3.5. |
 | Tempi e memoria sul Raspberry | Nessun accesso al Pi; le cifre del §3.3 sono stime. | `journalctl`, `systemctl status cinegusto` (memoria), tempi percepiti. |
 | Servizio systemd su DietPi | `systemd-analyze verify` superato solo con systemd 255 del PC. | Passo 4 del §3.5. |
+| Protezioni facoltative (DEP-05) su DietPi/ARMv6 | Accettate da `systemd-analyze verify` sul PC, mai avviate con quelle direttive. `MemoryMax` dipende dal kernel del Raspberry. | README §13, poi `systemd-analyze security cinegusto` e prove manuali. |
+| `uninstall.sh --tutto` completo | Eseguito solo il blocco della copia, in cartelle temporanee (`TestDisinstallaTutto`); `getent` e `chown` sostituiti nel test. | Solo se un giorno disinstalli: la copia compare nella home. |
+| Workflow di CI | Mai eseguito; YAML non validato con un parser (PyYAML non disponibile), solo riletto. | Alla prima esecuzione su GitHub. |
+| `ALLOWED_HOSTS` con nomi reali | Provato con richieste HTTP con intestazione Host impostata a mano; i test nel browser usano `127.0.0.1`. Il nome del Raspberry è quello di `socket.gethostname()`. | Prova "Nome dell'indirizzo" del §3.4. |
 | Interruzione di corrente reale | La sequenza fsync → rinomina → fsync della cartella è verificata con test sulle chiamate, non togliendo la corrente. | — |
 | Safari, Firefox e browser vecchi | Test solo su Chrome 159. Le alternative CSS di UI-09 sono verificate simulando un browser senza `light-dark()`/`color-mix()`. | Aprire l'app su un iPhone con iOS 16-17.4, se disponibile. |
 | Lettori di schermo | Verificati focus, ruoli e attributi ARIA nel DOM, non con VoiceOver, TalkBack o NVDA. | Prova rapida con VoiceOver o TalkBack sulla scheda del film. |
@@ -431,6 +503,11 @@ Nessun segreto compare nei commit, nei log o in questo rapporto: `.env` non è m
 ---
 
 ## 4. Decisioni in sospeso
+
+Le decisioni dei §4.1-4.7 sono state prese con la tua risposta "Prosegui con le modifiche" e applicate con l'opzione raccomandata: ogni paragrafo termina con l'**Esito**. Restano aperti due punti che dipendono da te:
+
+- **Attivare le protezioni facoltative sul Raspberry** (§4.2). Il file è pronto, ma solo una prova sul Pi dice se vanno bene.
+- **Mettere il progetto su GitHub**, se vuoi usare la CI (§4.6).
 
 ### 4.1 SEC-04 — Controllo dell'intestazione Host (DNS rebinding)
 
@@ -445,6 +522,13 @@ Nessun segreto compare nei commit, nei log o in questo rapporto: `.env` non è m
 **Rischi.** Con (b) o (c), se apri l'app con un nome DNS non previsto (per esempio un nome locale configurato su Pi-hole), smette di funzionare finché non lo aggiungi alla variabile.
 
 **Raccomandazione**: (b). Il caso senza password è proprio quello in cui il rischio è reale, e chi usa nomi propri può aggiungerli.
+
+**Esito**: applicata (b), commit 39e4daf.
+
+- Sono ammessi indirizzi IP (anche IPv6), `localhost`, il nome del Raspberry e lo stesso con `.local`, più i nomi di `ALLOWED_HOSTS` (separati da virgola; `*` disattiva il controllo).
+- Le richieste senza intestazione Host sono accettate: i browser la mandano sempre.
+- La risposta è 400 con un messaggio in italiano. Nel log c'è una riga per ogni nome rifiutato, per al massimo 100 nomi.
+- Test: `TestHost` (5 test) e un caso keep-alive in `TestHTTP`.
 
 ### 4.2 DEP-05 — Servizio systemd: isolamento, memoria, riavvii
 
@@ -476,6 +560,13 @@ Nessun segreto compare nei commit, nei log o in questo rapporto: `.env` non è m
 - Prova i punti 1-3 sul Raspberry con un file aggiuntivo (`sudo systemctl edit cinegusto`, poi riavvio). Controlla `systemd-analyze security cinegusto` e il funzionamento dell'app, poi portali in `deploy/cinegusto.service`.
 - Per il punto 4 consiglio l'opzione A: l'evento è raro e l'avvio automatico dopo la correzione è comodo.
 
+**Esito**: commit 82666b9.
+
+- I punti 1-3 sono in `deploy/cinegusto-protezioni.conf`, da copiare a mano in `/etc/systemd/system/cinegusto.service.d/` (README §13).
+- Al posto di `chmod 700` sulla cartella basta `UMask=0077`: `state.json` e i backup diventano privati al primo salvataggio.
+- Il punto 4 resta com'è (opzione A).
+- **Ancora da fare, da parte tua**: la prova sul Raspberry. Se va bene puoi lasciare il file dov'è, perché sopravvive agli aggiornamenti. Spostare le direttive in `cinegusto.service` è facoltativo.
+
 ### 4.3 UI-11 — Contrasto delle stelle
 
 **Problema.** Le stelle hanno un contrasto basso:
@@ -494,6 +585,12 @@ Il minimo per gli elementi grafici è 3:1. Chi vede poco fatica a distinguere il
 
 **Raccomandazione**: (b). Sono due variabili CSS.
 
+**Esito**: applicata (b), commit b9fdba4.
+
+- Le stelle usano due variabili nuove (`--star`, `--star-off`), presenti anche nelle alternative per i browser senza `light-dark()`.
+- `--gold` non cambia, quindi badge "voto", avvisi e indicatore "Non sincronizzato" restano identici.
+- Nuovo test nel browser che misura il contrasto nei due temi, anche nel browser vecchio simulato. Prima della correzione falliva: 1,82:1.
+
 ### 4.4 UI-12 — Regole `data-theme` inutilizzate
 
 **Problema.** `:root[data-theme=light|dark]` (index.html:30) non è mai attivato: l'app segue sempre il tema del sistema.
@@ -504,6 +601,8 @@ Il minimo per gli elementi grafici è 3:1. Chi vede poco fatica a distinguere il
 - **(b)** Aggiungere in Impostazioni la scelta "Chiaro / Scuro / Come il sistema". È una funzionalità nuova: andrebbe anche nelle alternative CSS di UI-09.
 
 **Raccomandazione**: (a), a meno che tu non voglia la scelta del tema.
+
+**Esito**: applicata (a), commit b9fdba4.
 
 ### 4.5 DEP-08 — `uninstall.sh --tutto` senza rete di sicurezza
 
@@ -518,6 +617,13 @@ Il minimo per gli elementi grafici è 3:1. Chi vede poco fatica a distinguere il
 **Rischi.** (b) cambia l'uso dello script da terminale; (c) occupa un po' di spazio nella home.
 
 **Raccomandazione**: (c). Non cambia il modo d'uso e rende l'errore recuperabile.
+
+**Esito**: applicata (c), commit 12e1cf6.
+
+- La copia `~/cinegusto-dati-AAAA-MM-GG-hhmmss.tar.gz` va nella home di chi ha lanciato `sudo`, con permessi 600 perché contiene `.env`.
+- Ha la stessa struttura del backup completo del README §13 e si ripristina allo stesso modo.
+- Se la copia non riesce (per esempio con il disco pieno), lo script esce senza cancellare nulla.
+- Test: `TestDisinstallaTutto` (3 test).
 
 ### 4.6 CI (integrazione continua)
 
@@ -562,6 +668,14 @@ jobs:
 
 **Raccomandazione**: la CI, se usi GitHub. Il workflow è una bozza da provare alla prima esecuzione: non l'ho potuto eseguire qui.
 
+**Esito**: aggiunto in `.github/workflows/test.yml` (commit dfec822). Rispetto alla bozza sopra:
+
+- immagine `python:3.11-slim-bookworm`;
+- `fail-fast: false`, così un errore su 3.7 non nasconde il risultato su 3.11;
+- `shellcheck -S warning`, che segnala solo problemi veri e non preferenze di stile.
+
+Il workflow non è mai stato eseguito. Senza GitHub resta un file inerte.
+
 ### 4.7 Dimensione della pagina
 
 **Problema.** `index.html` compresso passa da 21,6 a 25,9 KB (+4,3 KB):
@@ -577,3 +691,5 @@ In rete locale la differenza è di pochi millisecondi. La pagina viene servita g
 - **(b)** Accorciarli.
 
 **Raccomandazione**: (a).
+
+**Esito**: (a), nessuna modifica. Il secondo giro aggiunge 62 B alla pagina.
