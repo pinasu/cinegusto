@@ -48,6 +48,7 @@ cinegusto/
 │   ├── cinegusto.service      definizione del servizio systemd
 │   └── cinegusto-protezioni.conf  protezioni aggiuntive facoltative (§13)
 ├── tests/                     test automatici: servono solo sul PC (vedi AUDIT_REPORT.md)
+├── .github/workflows/test.yml gli stessi test eseguiti da GitHub, se ci metti il progetto
 ├── AUDIT_REPORT.md            rapporto dell'ultima revisione del codice
 └── data/                      vuota: i dati veri vivono in /opt/cinegusto/data
 ```
