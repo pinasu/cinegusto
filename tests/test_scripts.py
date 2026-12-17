@@ -18,6 +18,7 @@ from helpers import ROOT  # noqa: E402
 INSTALL = os.path.join(ROOT, "install.sh")
 UNINSTALL = os.path.join(ROOT, "uninstall.sh")
 SERVICE = os.path.join(ROOT, "deploy", "cinegusto.service")
+DROPIN = os.path.join(ROOT, "deploy", "cinegusto-protezioni.conf")
 BASH = shutil.which("bash")
 
 
@@ -48,7 +49,7 @@ class TestScript(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout.decode())
 
     def test_fine_riga_lf(self):
-        for path in (INSTALL, UNINSTALL, SERVICE, os.path.join(ROOT, ".env.example"), os.path.join(ROOT, "server", "server.py")):
+        for path in (INSTALL, UNINSTALL, SERVICE, DROPIN, os.path.join(ROOT, ".env.example"), os.path.join(ROOT, "server", "server.py")):
             with open(path, "rb") as f:
                 self.assertNotIn(b"\r", f.read(), path)
 
@@ -139,6 +140,25 @@ class TestScript(unittest.TestCase):
         r = subprocess.run(["systemd-analyze", "verify", unit], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual(r.returncode, 0, r.stdout.decode())
         self.assertNotIn("Unknown", r.stdout.decode())
+
+    @unittest.skipUnless(shutil.which("systemd-analyze"), "systemd-analyze non disponibile")
+    def test_protezioni_facoltative_valide(self):
+        """DEP-05: il file aggiuntivo, unito al servizio, è accettato da systemd senza
+        direttive sconosciute (la prova vera resta sul Raspberry)."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        extra = read(DROPIN).split("[Service]\n", 1)[1]
+        unit = os.path.join(d, "cinegusto.service")
+        with open(unit, "w") as f:
+            f.write(read(SERVICE).replace("\n[Install]", "\n" + extra + "\n[Install]"))
+        os.chmod(unit, 0o644)
+        r = subprocess.run(["systemd-analyze", "verify", unit], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        out = r.stdout.decode()
+        self.assertEqual(r.returncode, 0, out)
+        self.assertNotIn("Unknown", out)
+        self.assertNotIn("Invalid", out)
+        self.assertIn("UMask=0077", extra)
+        self.assertNotIn("cinegusto-protezioni", read(INSTALL), "deve restare facoltativo")
 
 
 # ---------------------------------------------------------------------------

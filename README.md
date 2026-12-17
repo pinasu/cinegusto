@@ -45,7 +45,8 @@ cinegusto/
 │   ├── manifest.webmanifest   per "Aggiungi a schermata Home"
 │   └── favicon.svg, icon-*.png, apple-touch-icon.png
 ├── deploy/
-│   └── cinegusto.service      definizione del servizio systemd
+│   ├── cinegusto.service      definizione del servizio systemd
+│   └── cinegusto-protezioni.conf  protezioni aggiuntive facoltative (§13)
 ├── tests/                     test automatici: servono solo sul PC (vedi AUDIT_REPORT.md)
 ├── AUDIT_REPORT.md            rapporto dell'ultima revisione del codice
 └── data/                      vuota: i dati veri vivono in /opt/cinegusto/data
@@ -364,6 +365,7 @@ La pagina viene servita con una **Content-Security-Policy** restrittiva: script 
 - `install.sh` copia l'app in **`/opt/cinegusto`** e installa il servizio **`cinegusto.service`**, che parte all'accensione (`WantedBy=multi-user.target`) dopo la rete, e riparte da solo dopo 5 secondi se si ferma per un errore (`Restart=on-failure`).
 - Gira come utente normale (`dietpi`), **mai come root**.
 - È **isolato**: `ProtectSystem=strict` rende il sistema in sola lettura per il servizio, che può scrivere solo in `/opt/cinegusto/data` (`ReadWritePaths`). Ha anche `ProtectHome`, `PrivateTmp` e `NoNewPrivileges`.
+- **Protezioni aggiuntive facoltative** in `deploy/cinegusto-protezioni.conf` (file privati per i dati, tetto di memoria, isolamento dal kernel e dai dispositivi): `install.sh` non le attiva, perché vanno provate sul tuo Raspberry; come aggiungerle è spiegato al §13.
 - `Nice=5`: sul Pi 1, che ha un solo core, lascia la precedenza agli altri servizi del Raspberry.
 - La configurazione arriva da `/opt/cinegusto/.env` (`EnvironmentFile`). Il file appartiene a root, è leggibile dal gruppo `dietpi` e da nessun altro (permessi 640), perché contiene password e chiave.
 - I log vanno nel journal di sistema (`journalctl -u cinegusto`), che DietPi tiene in RAM per risparmiare la scheda SD.
@@ -456,6 +458,22 @@ sudo tar xzf ~/cinegusto-backup-AAAA-MM-GG.tar.gz -C /opt/cinegusto
 sudo chown -R dietpi:dietpi /opt/cinegusto/data
 sudo systemctl start cinegusto
 ```
+
+### Protezioni aggiuntive del servizio (facoltative)
+`deploy/cinegusto-protezioni.conf` rende privati i file dei dati (`UMask=0077`), mette un tetto di 200 MB alla memoria e isola ancora di più il servizio dal sistema. Si aggiunge al servizio senza modificarlo e resta attivo anche dopo gli aggiornamenti:
+```bash
+cd ~/cinegusto
+sudo mkdir -p /etc/systemd/system/cinegusto.service.d
+sudo cp deploy/cinegusto-protezioni.conf /etc/systemd/system/cinegusto.service.d/protezioni.conf
+sudo systemctl daemon-reload && sudo systemctl restart cinegusto
+systemctl status cinegusto            # deve essere "active (running)"; poi apri l'app e dai un voto
+```
+Se il servizio non parte, toglile e tutto torna come prima:
+```bash
+sudo rm /etc/systemd/system/cinegusto.service.d/protezioni.conf
+sudo systemctl daemon-reload && sudo systemctl restart cinegusto
+```
+Il tetto di memoria funziona solo se `cat /sys/fs/cgroup/cgroup.controllers` mostra `memory`; altrimenti viene ignorato senza danni.
 
 ### Log
 ```bash
