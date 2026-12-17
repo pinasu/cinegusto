@@ -198,6 +198,8 @@ sudo apt install -y avahi-daemon
 ```
 Dopo l'installazione l'app risponde anche su `http://NOME-HOST.local:8080`. Su DietPi il nome predefinito è `DietPi`, e lo cambi con `dietpi-config`. Funziona subito su iPhone, Mac e Linux; su Windows 10/11 di solito sì; su Android dipende dalla versione.
 
+L'app risponde solo agli indirizzi IP, al nome del Raspberry (anche con `.local`) e a `localhost`. Se le dai un nome diverso, per esempio dal router o da Pi-hole (`film.casa`), aggiungilo alla riga `ALLOWED_HOSTS` di `.env` (§12) e riavvia il servizio: altrimenti la pagina risponde "Nome non riconosciuto".
+
 ### Icona sulla schermata Home
 - **iPhone/iPad (Safari)**: tasto Condividi → *Aggiungi alla schermata Home*.
 - **Android (Chrome)**: menu ⋮ → *Aggiungi a schermata Home*.
@@ -344,6 +346,7 @@ Il motore combina tre segnali. Prima traduce ogni voto in un **peso**:
 - Il cookie è `timestamp.firma`, dove la firma è HMAC-SHA256 di timestamp e impronta della password, calcolata con un segreto casuale generato al primo avvio (`data/secret.key`). Il server non tiene un elenco di sessioni (è "stateless") e la firma non si può falsificare senza il segreto. **Cambiando password, tutti i dispositivi devono rifare l'accesso.**
 - Il cookie è `HttpOnly` (non leggibile da JavaScript) e `SameSite=Strict`, e dura `SESSION_DAYS`.
 - **Protezione dai tentativi ripetuti**: le prime 4 password errate dallo stesso IP ricevono la risposta dopo 0,8 secondi; alla quinta l'accesso si blocca per 30 secondi, poi 60, 120… fino a 15 minuti. Durante il blocco ogni tentativo riceve subito 429, senza che la password venga controllata. Il confronto della password avviene in tempo costante (`hmac.compare_digest`).
+- **Protezione dal "DNS rebinding"**: un sito esterno potrebbe far puntare un suo nome all'IP del Raspberry e, per il browser, diventare la stessa origine dell'app. Il server accetta quindi solo richieste rivolte a un indirizzo IP, a `localhost`, al nome del Raspberry (anche `.local`) o ai nomi elencati in `ALLOWED_HOSTS`; le altre ricevono 400 (`host_not_allowed`) e il nome viene scritto una volta nel log.
 - **Protezione CSRF**: ogni richiesta POST deve avere l'intestazione `X-CineGusto: 1`, che un sito esterno non può aggiungere senza un permesso esplicito (CORS), e il cookie `SameSite=Strict` non viene inviato da siti terzi.
 
 ### Intestazioni di sicurezza
@@ -384,6 +387,8 @@ Tutte le risposte sono in JSON. Le chiamate POST richiedono `Content-Type: appli
 | GET | `/api/tmdb/<percorso>?…` | sessione | proxy verso `https://api.themoviedb.org/3/<percorso>` (solo i percorsi in lista bianca, altrimenti 404 `path_not_allowed`) |
 | GET | `/`, `/index.html`, icone, manifest | libero | file statici |
 
+Qualsiasi richiesta rivolta a un nome non ammesso (§10, "DNS rebinding") riceve 400: `{"error":"host_not_allowed","detail":"…"}` per le API, un breve testo per le pagine.
+
 ---
 
 ## 12. Configurazione (.env)
@@ -407,6 +412,7 @@ sudo systemctl restart cinegusto
 | `LOG_REQUESTS` | `0` | `1` = registra ogni richiesta HTTP nel log |
 | `SECURE_COOKIE` | `0` | `1` solo se metti CineGusto dietro HTTPS (vedi §15) |
 | `HOST` | `0.0.0.0` | Interfaccia di ascolto (avanzato: `127.0.0.1` = solo dal Raspberry stesso) |
+| `ALLOWED_HOSTS` | *(vuota)* | Nomi in più con cui apri l'app, separati da virgola (per esempio `film.casa,cinegusto.lan`). Indirizzi IP, `localhost` e il nome del Raspberry (anche `.local`) vanno sempre bene. `*` disattiva il controllo (sconsigliato) |
 | `DATA_DIR`, `PUBLIC_DIR` | impostati dal servizio | Cartella dati e cartella dei file dell'app |
 | `TMDB_API_BASE` | `https://api.themoviedb.org/3` | Indirizzo dell'API (serve solo per i test) |
 
@@ -477,6 +483,7 @@ sudo bash uninstall.sh --tutto    # rimuove TUTTO, dati compresi
 | Nei log: "Backup giornaliero non riuscito" | Di solito il disco è pieno (`df -h`): libera spazio. I dati principali vengono salvati comunque |
 | Nei log: "Richiesta a TMDB non valida" | La chiave o l'indirizzo di TMDB in `.env` contengono caratteri non validi: ricopia `TMDB_KEY` senza spazi né virgolette (e, se l'hai aggiunta, controlla `TMDB_API_BASE`), poi `sudo systemctl restart cinegusto` |
 | In `data/` compare un file `….corrupt-…` | Il file aveva un contenuto non valido ed è stato messo da parte, non cancellato. Se nell'app mancano dei dati, ripristina un backup (§13) |
+| La pagina mostra "Nome non riconosciuto" | Hai aperto l'app con un nome che il Raspberry non conosce (per esempio impostato su Pi-hole o sul router). Aggiungilo alla riga `ALLOWED_HOSTS` di `/opt/cinegusto/.env` e riavvia con `sudo systemctl restart cinegusto`; il nome rifiutato è scritto nel log. Con l'indirizzo IP funziona sempre |
 | `$'\r': command not found` o simili | Fine riga di Windows in uno script copiato a mano: `sed -i 's/\r$//' nomefile.sh` e rilancia. `install.sh` e `uninstall.sh` si correggono da soli |
 | La password giusta non funziona | Controlla il file in uso con `sudo cat /opt/cinegusto/.env`: niente virgolette, niente spazi, niente `#` o `$`. Dopo una modifica serve `sudo systemctl restart cinegusto` |
 | "Chiave TMDB non valida" | Ricopia la chiave senza spazi in `/opt/cinegusto/.env` (oppure inseriscila dall'app) e verifica su themoviedb.org che sia attiva |
@@ -494,7 +501,7 @@ sudo bash uninstall.sh --tutto    # rimuove TUTTO, dati compresi
 
 ## 15. Sicurezza e limiti noti
 
-- **Pensata per la rete di casa.** Il collegamento tra i dispositivi e il Raspberry è HTTP, quindi non cifrato: chi controlla la tua rete Wi-Fi potrebbe in teoria intercettare la password al momento dell'accesso. In una rete domestica protetta va bene così. **Non aprire la porta sul router verso internet.** Per accedere da fuori casa, la soluzione sicura è una VPN (per esempio WireGuard o Tailscale, WireGuard si installa con `dietpi-software`). Se un giorno metti CineGusto dietro un reverse proxy con HTTPS (Caddy, Nginx), imposta `SECURE_COOKIE=1`.
+- **Pensata per la rete di casa.** Il collegamento tra i dispositivi e il Raspberry è HTTP, quindi non cifrato: chi controlla la tua rete Wi-Fi potrebbe in teoria intercettare la password al momento dell'accesso. In una rete domestica protetta va bene così. **Non aprire la porta sul router verso internet.** Per accedere da fuori casa, la soluzione sicura è una VPN (per esempio WireGuard o Tailscale, WireGuard si installa con `dietpi-software`). Se un giorno metti CineGusto dietro un reverse proxy con HTTPS (Caddy, Nginx), imposta `SECURE_COOKIE=1` e aggiungi il nome usato dal proxy ad `ALLOWED_HOSTS`.
 - **La tua chiave TMDB è nel file `.env`**: non condividere la cartella del pacchetto così com'è. Se la chiave finisce per sbaglio in mani altrui, puoi rigenerarla da themoviedb.org.
 - **Profilo unico**: chiunque conosca la password vede e modifica gli stessi dati.
 - **Dati di TMDB**: alcune trame potrebbero non essere tradotte in italiano, e la disponibilità sulle piattaforme (fornita da JustWatch) può avere qualche giorno di ritardo rispetto ai cataloghi reali. Per la cache, una variazione può comparire nell'app fino a 6 ore dopo.

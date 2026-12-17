@@ -87,7 +87,7 @@ class TestCompatibilita(unittest.TestCase):
 
     def test_solo_libreria_standard(self):
         stdlib = {"base64", "errno", "gzip", "hashlib", "hmac", "http", "json", "logging", "os", "re", "secrets", "shutil",
-                  "signal", "socket", "stat", "sys", "threading", "time", "collections", "urllib", "io", "zlib", "email"}
+                  "signal", "socket", "ipaddress", "stat", "sys", "threading", "time", "collections", "urllib", "io", "zlib", "email"}
         tree = ast.parse(read(SERVER))
         mods = set()
         for node in ast.walk(tree):
@@ -102,7 +102,7 @@ class TestCompatibilita(unittest.TestCase):
 # HTTP: keep-alive, corpi rifiutati, input malformati, timeout
 # ---------------------------------------------------------------------------
 def post_raw(path, body, cookie=None, csrf=True, extra=b""):
-    h = b"POST " + path.encode() + b" HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+    h = b"POST " + path.encode() + b" HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
     if csrf:
         h += b"X-CineGusto: 1\r\n"
     if cookie:
@@ -110,7 +110,7 @@ def post_raw(path, body, cookie=None, csrf=True, extra=b""):
     return h + b"Content-Length: " + str(len(body)).encode() + b"\r\n" + extra + b"\r\n" + body
 
 
-HEALTH = b"GET /api/health HTTP/1.1\r\nHost: x\r\n\r\n"
+HEALTH = b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
 
 
 class TestHTTP(BaseTMDB):
@@ -132,6 +132,8 @@ class TestHTTP(BaseTMDB):
         self.assert_keepalive_safe(srv, post_raw("/api/logout", b'{"x":1}'), 200)
         big = post_raw("/api/ops", b'{"ops":[]}', ck).replace(b"Content-Length: 10", b"Content-Length: 9999999")
         self.assert_keepalive_safe(srv, big, 400)
+        foreign = post_raw("/api/ops", body, ck).replace(b"Host: 127.0.0.1", b"Host: attaccante.example")
+        self.assert_keepalive_safe(srv, foreign, 400)                                         # SEC-04
 
     def test_login_senza_password_configurata_non_rovina_la_connessione(self):
         srv = self.start(env={"APP_PASSWORD": ""})
@@ -649,7 +651,7 @@ class TestStatoCompresso(unittest.TestCase):
 # ---------------------------------------------------------------------------
 class TestConfigurazione(unittest.TestCase):
     VARS = {"APP_PASSWORD", "TMDB_KEY", "PORT", "SESSION_DAYS", "BACKUP_KEEP", "CACHE_MB", "LOG_REQUESTS",
-            "SECURE_COOKIE", "HOST", "DATA_DIR", "PUBLIC_DIR", "TMDB_API_BASE"}
+            "SECURE_COOKIE", "HOST", "DATA_DIR", "PUBLIC_DIR", "TMDB_API_BASE", "ALLOWED_HOSTS"}
 
     def test_valori_predefiniti(self):
         saved = os.environ.copy()
@@ -668,6 +670,7 @@ class TestConfigurazione(unittest.TestCase):
         self.assertEqual(mod.TMDB_API, "https://api.themoviedb.org/3")
         self.assertEqual(mod.DATA_DIR, os.path.abspath(os.path.join(ROOT, "data")))
         self.assertEqual(mod.APP_PASSWORD, "")
+        self.assertEqual(mod.ALLOWED_HOSTS, frozenset())
 
     def test_variabili_documentate(self):
         used = set(re.findall(r'os\.environ\.get\("([A-Z_]+)"', read(SERVER)))
@@ -676,8 +679,53 @@ class TestConfigurazione(unittest.TestCase):
         for v in used | {"TZ"}:
             self.assertIn("`%s`" % v, readme, v)
         example = read(os.path.join(ROOT, ".env.example"))
-        for v in ("APP_PASSWORD", "TMDB_KEY", "PORT", "TZ", "SESSION_DAYS", "BACKUP_KEEP", "CACHE_MB", "LOG_REQUESTS", "SECURE_COOKIE", "HOST"):
+        for v in ("APP_PASSWORD", "TMDB_KEY", "PORT", "TZ", "SESSION_DAYS", "BACKUP_KEEP", "CACHE_MB", "LOG_REQUESTS", "SECURE_COOKIE", "HOST", "ALLOWED_HOSTS"):
             self.assertRegex(example, r"(?m)^#? ?%s=" % v, v)
+
+
+# ---------------------------------------------------------------------------
+# SEC-04: intestazione Host (DNS rebinding)
+# ---------------------------------------------------------------------------
+class TestHost(BaseTMDB):
+    def get(self, srv, path, host, auth=True):
+        return srv.request("GET", path, headers={"Host": host}, auth=auth)
+
+    def test_nome_sconosciuto_rifiutato_anche_senza_password(self):
+        srv = self.start(env={"APP_PASSWORD": ""})
+        for path in ("/", "/api/state", "/api/me", "/api/tmdb/configuration"):
+            st, h, body = self.get(srv, path, "attaccante.example:%d" % srv.port)
+            self.assertEqual(st, 400, path)
+            self.assertIn("ALLOWED_HOSTS", body.decode("utf-8"), path)
+        st, h, body = srv.request("POST", "/api/ops", {"ops": [{"c": "ratings", "k": "1", "v": None}]},
+                                  headers={"Host": "attaccante.example"})
+        self.assertEqual(st, 400)
+        self.assertEqual(srv.json("GET", "/api/state")[1]["rev"], 0)
+        log = srv.log()
+        self.assertIn("attaccante.example", log)
+        self.assertEqual(log.count("attaccante.example"), 1)  # una sola riga per nome
+
+    def test_indirizzi_ip_e_nomi_del_raspberry_accettati(self):
+        import socket
+        srv = self.start()
+        name = socket.gethostname().lower()
+        for host in ("127.0.0.1:%d" % srv.port, "192.168.1.20", "[::1]:%d" % srv.port, "localhost",
+                     "LOCALHOST:%d" % srv.port, name, name + ".local", name + ".local.:%d" % srv.port):
+            self.assertEqual(self.get(srv, "/api/me", host)[0], 200, host)
+
+    def test_richiesta_senza_host_accettata(self):
+        srv = self.start()
+        resp, _ = raw_exchange(srv.port, b"GET /api/health HTTP/1.0\r\n\r\n", b"")
+        self.assertEqual(status_of(resp), 200, resp[:40])
+
+    def test_nomi_aggiunti_in_allowed_hosts(self):
+        srv = self.start(env={"ALLOWED_HOSTS": " cinegusto.casa, Film.Lan "})
+        self.assertEqual(self.get(srv, "/", "cinegusto.casa:%d" % srv.port)[0], 200)
+        self.assertEqual(self.get(srv, "/", "film.lan")[0], 200)
+        self.assertEqual(self.get(srv, "/", "altro.lan")[0], 400)
+
+    def test_asterisco_disattiva_il_controllo(self):
+        srv = self.start(env={"ALLOWED_HOSTS": "*"})
+        self.assertEqual(self.get(srv, "/", "qualsiasi.example")[0], 200)
 
 
 if __name__ == "__main__":

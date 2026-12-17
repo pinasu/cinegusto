@@ -21,6 +21,7 @@ import base64
 import hashlib
 import hmac
 import http.client
+import ipaddress
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import sys
 import threading
 import time
@@ -56,10 +58,46 @@ BACKUP_KEEP = int(os.environ.get("BACKUP_KEEP", "14").strip() or "14")
 CACHE_MB = float(os.environ.get("CACHE_MB", "16").strip() or "16")
 LOG_REQUESTS = os.environ.get("LOG_REQUESTS", "0").strip() == "1"
 SECURE_COOKIE = os.environ.get("SECURE_COOKIE", "0").strip() == "1"
+# Nomi in più con cui aprire l'app (oltre a indirizzi IP, localhost e nome del Raspberry),
+# separati da virgola; "*" disattiva il controllo. Vuota per impostazione predefinita.
+ALLOWED_HOSTS = frozenset(h.lower().rstrip(".") for h in re.split(r"[,\s]+", os.environ.get("ALLOWED_HOSTS", "")) if h)
 
 MAX_BODY = 4 * 1024 * 1024
 COLLECTIONS = ("ratings", "watch", "dismissed", "settings")
 COOKIE_NAME = "cg_session"
+
+
+
+def own_host_names():
+    """Nomi con cui il Raspberry è raggiungibile senza configurazione: localhost e il suo
+    nome di rete, anche con .local (mDNS)."""
+    names = {"localhost"}
+    try:
+        full = socket.gethostname().lower().rstrip(".")
+    except OSError:
+        full = ""
+    for n in {full, full.split(".")[0]} - {""}:
+        names.update((n, n + ".local"))
+    return frozenset(names)
+
+
+OWN_HOSTS = own_host_names()
+
+
+def host_name(header):
+    """Nome dall'intestazione Host senza porta né punto finale; None se è un indirizzo IP."""
+    h = header.strip().lower()
+    if h.startswith("["):  # IPv6: [::1]:8080
+        h = h[1:].split("]", 1)[0]
+    elif h.count(":") == 1:
+        h = h.rsplit(":", 1)[0]
+    h = h.rstrip(".")
+    try:
+        ipaddress.ip_address(h)
+        return None
+    except ValueError:
+        return h
+
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 log = logging.getLogger("cinegusto")
@@ -694,6 +732,32 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("il corpo deve essere un oggetto JSON")
         return body
 
+    # SEC-04: con il "DNS rebinding" un sito esterno fa puntare un suo nome all'IP del
+    # Raspberry e, per il browser, diventa la stessa origine dell'app. Il nome resta però
+    # nell'intestazione Host: si accettano solo indirizzi IP, i nomi del Raspberry e
+    # quelli elencati in ALLOWED_HOSTS.
+    REJECTED_HOSTS = set()
+
+    def host_ok(self, path):
+        raw = self.headers.get("Host")
+        if not raw or "*" in ALLOWED_HOSTS:
+            return True
+        name = host_name(raw)
+        if name is None or name in OWN_HOSTS or name in ALLOWED_HOSTS:
+            return True
+        rej = Handler.REJECTED_HOSTS
+        if name not in rej and len(rej) < 100:  # una riga di log per nome, senza riempire il disco
+            rej.add(name)
+            log.warning("Rifiutata una richiesta da %s con il nome %r. Se è un nome che usi tu, "
+                        "aggiungilo ad ALLOWED_HOSTS nel file .env e riavvia", self.client_ip(), name[:200])
+        msg = ("Nome non riconosciuto. Apri CineGusto con l'indirizzo IP del Raspberry oppure "
+               "aggiungi questo nome alla riga ALLOWED_HOSTS del file .env e riavvia il servizio.")
+        if path.startswith("/api/"):
+            self.send_json(400, {"error": "host_not_allowed", "detail": msg})
+        else:
+            self.send_bytes(400, msg.encode("utf-8"), "text/plain; charset=utf-8", extra={"Cache-Control": "no-store"})
+        return False
+
     def cookie_header(self, value, max_age):
         parts = ["%s=%s" % (COOKIE_NAME, value), "Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=%d" % max_age]
         if SECURE_COOKIE:
@@ -708,6 +772,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         path = url.path
         try:
+            if not self.host_ok(path):
+                return
             if path == "/api/health":
                 return self.send_json(200, {"ok": True, "version": VERSION})
             if path == "/api/me":
@@ -771,6 +837,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlsplit(self.path).path
         try:
+            if not self.host_ok(path):
+                return
             # protezione CSRF: un sito esterno non può aggiungere questa intestazione
             if self.headers.get("X-CineGusto") != "1":
                 return self.send_json(403, {"error": "csrf"})
