@@ -65,8 +65,12 @@ class TestCompatibilita(unittest.TestCase):
 
     def test_sintassi_python37(self):
         for path in (SERVER, os.path.join(ROOT, "tests", "fake_tmdb.py"), os.path.join(ROOT, "tests", "helpers.py"),
+                     os.path.join(ROOT, "tests", "fake_gemini.py"), os.path.join(ROOT, "tests", "test_gemini.py"),
                      os.path.abspath(__file__)):
-            ast.parse(read(path), filename=path, feature_version=(3, 7))
+            if sys.version_info >= (3, 8):
+                ast.parse(read(path), filename=path, feature_version=(3, 7))
+            else:  # feature_version esiste dalla 3.8; su Python 3.7 basta compilare il file
+                ast.parse(read(path), filename=path)
 
     def test_nessuna_api_successiva_a_python37(self):
         tree = ast.parse(read(SERVER))
@@ -87,7 +91,8 @@ class TestCompatibilita(unittest.TestCase):
 
     def test_solo_libreria_standard(self):
         stdlib = {"base64", "errno", "gzip", "hashlib", "hmac", "http", "json", "logging", "os", "re", "secrets", "shutil",
-                  "signal", "socket", "ipaddress", "stat", "sys", "threading", "time", "collections", "urllib", "io", "zlib", "email"}
+                  "signal", "socket", "ipaddress", "stat", "sys", "threading", "time", "collections", "urllib", "io", "zlib", "email",
+                  "unicodedata"}
         tree = ast.parse(read(SERVER))
         mods = set()
         for node in ast.walk(tree):
@@ -651,7 +656,8 @@ class TestStatoCompresso(unittest.TestCase):
 # ---------------------------------------------------------------------------
 class TestConfigurazione(unittest.TestCase):
     VARS = {"APP_PASSWORD", "TMDB_KEY", "PORT", "SESSION_DAYS", "BACKUP_KEEP", "CACHE_MB", "LOG_REQUESTS",
-            "SECURE_COOKIE", "HOST", "DATA_DIR", "PUBLIC_DIR", "TMDB_API_BASE", "ALLOWED_HOSTS"}
+            "SECURE_COOKIE", "HOST", "DATA_DIR", "PUBLIC_DIR", "TMDB_API_BASE", "ALLOWED_HOSTS",
+            "GEMINI_KEY", "GEMINI_MODEL", "GEMINI_API_BASE"}
 
     def test_valori_predefiniti(self):
         saved = os.environ.copy()
@@ -679,7 +685,8 @@ class TestConfigurazione(unittest.TestCase):
         for v in used | {"TZ"}:
             self.assertIn("`%s`" % v, readme, v)
         example = read(os.path.join(ROOT, ".env.example"))
-        for v in ("APP_PASSWORD", "TMDB_KEY", "PORT", "TZ", "SESSION_DAYS", "BACKUP_KEEP", "CACHE_MB", "LOG_REQUESTS", "SECURE_COOKIE", "HOST", "ALLOWED_HOSTS"):
+        for v in ("APP_PASSWORD", "TMDB_KEY", "PORT", "TZ", "SESSION_DAYS", "BACKUP_KEEP", "CACHE_MB", "LOG_REQUESTS", "SECURE_COOKIE", "HOST", "ALLOWED_HOSTS",
+                  "GEMINI_KEY", "GEMINI_MODEL"):
             self.assertRegex(example, r"(?m)^#? ?%s=" % v, v)
 
 

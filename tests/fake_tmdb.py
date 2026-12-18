@@ -17,6 +17,7 @@ import argparse
 import gzip
 import json
 import random
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
@@ -136,7 +137,12 @@ def movie_detail(mid, append):
 
 def search_results(query, page):
     r = _rng("s", query, page)
-    return {"page": page, "results": [movie_summary(r.randint(1, 900000)) for _ in range(20)], "total_pages": 5, "total_results": 100}
+    res = [movie_summary(r.randint(1, 900000)) for _ in range(20)]
+    # "Film 123 ..." (titolo di un film finto, usato dal finto Gemini): il film è il primo risultato
+    m = re.match(r"Film (\d+)\b", query)
+    if m and page == 1:
+        res = [movie_summary(int(m.group(1)))] + res[:19]
+    return {"page": page, "results": res, "total_pages": 5, "total_results": 100}
 
 
 def keyword_search(query):

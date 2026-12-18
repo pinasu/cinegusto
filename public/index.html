@@ -99,6 +99,9 @@ label.f{display:block;font-weight:600;font-size:14px;margin:0 0 6px}
 .card h3{font-size:15.5px;line-height:1.25;margin:0;font-weight:700}
 .card .m{font-size:13.5px;color:var(--mute);margin:0}
 .why{font-size:13px;color:var(--teal);margin:0;line-height:1.35}
+.why.ai::before{content:"✦ ";font-weight:700}
+.ainote{font-size:14px;color:var(--mute);margin:-8px 0 16px}
+.aitag{display:inline-block;font-size:12px;font-weight:700;color:var(--teal);margin-left:6px}
 .prov{display:flex;gap:5px;flex-wrap:wrap;min-height:4px}
 .prov img{width:26px;height:26px;border-radius:7px}
 .prov img.off{opacity:.35;filter:grayscale(1)}
@@ -247,7 +250,7 @@ const REGIONS={IT:'Italia',CH:'Svizzera',US:'Stati Uniti',GB:'Regno Unito',FR:'F
 const SYNC=['ratings','watch','dismissed'];const SETK=['region','providers','onlyMine','provInit'];
 const blank=()=>({settings:{region:'IT',providers:[],onlyMine:true,provInit:false},ratings:{},watch:{},dismissed:{},recs:null});
 let S=blank();
-let SV={hasKey:false,keySource:'',authRequired:false};
+let SV={hasKey:false,keySource:'',authRequired:false,ai:false,aiModel:''};
 let SNAP={settings:{}},QUEUE=[],REV=-1,ACKS=0,saveT=null,flushT=null,flushing=false;
 try{S.recs=JSON.parse(localStorage.getItem('cinegusto_recs')||'null')}catch(e){}
 try{QUEUE=JSON.parse(localStorage.getItem('cinegusto_queue')||'[]')||[]}catch(e){QUEUE=[]}
@@ -409,6 +412,7 @@ async function rate(id,stars){
  toast(stars>=4?'Segnato: ti è piaciuto ★'+stars:'Valutato ★'+stars);
  refreshStars(id,stars);
  try{const d=await details(id);Object.assign(S.ratings[id],{title:d.title,date:d.release_date||'',poster:d.poster_path||'',g:(d.genres||[]).map(x=>x.id),d:compact(d)});save()}catch(e){}
+ if(stars>=4)aiWarm(id);
  if(cur==='per-te'&&wasLiked<3&&liked().length>=3&&!$('#ov').classList.contains('on')){toast('Perfetto! Preparo i tuoi consigli…');render()}
 }
 function refreshStars(id,v){document.querySelectorAll(`.stars[data-rate="${id}"]`).forEach(el=>el.querySelectorAll('button').forEach(b=>{b.classList.toggle('on',+b.dataset.star<=v);b.setAttribute('aria-pressed',+b.dataset.star===v)}))}
@@ -431,7 +435,7 @@ function card(m,o={}){
  ${sc!=null&&!r?`<span class="match${sc>=75?' hi':''}">${sc}%</span>`:''}${o.avail?'<span class="mine">Sulle tue</span>':''}</button>
  <h3>${esc(m.title)}</h3>
  <p class="m">${[yr(m.date),(m.g||[]).slice(0,2).map(g=>GENRES[g]).filter(Boolean).join(', '),m.va?'TMDB '+(+m.va).toFixed(1):''].filter(Boolean).map(esc).join(' · ')}</p>
- ${o.why?`<p class="why">${esc(o.why)}</p>`:''}
+ ${o.why?`<p class="why${o.ai?' ai':''}">${esc(o.why)}</p>`:''}
  <div class="prov" data-prov="${id}"></div>
  ${o.rateMode||r?starsHTML(m.id,r?.stars||0):`<div class="acts"><button class="btn" data-wl="${id}">${S.watch[m.id]?'✓ In lista':'+ Da vedere'}</button>${o.dismiss?`<button class="btn x" data-dismiss="${id}" aria-label="Non mi interessa" title="Non mi interessa">✕</button>`:''}</div>`}
  ${o.rateMode||r?'':`<button class="btn sm ghost" data-ratebtn="${id}">L'ho visto: valuta</button>`}
@@ -454,43 +458,46 @@ const loading=t=>`<div class="load" role="status"><div class="spin"></div>${esc(
 
 /* ---------- PER TE ---------- */
 let recFilter=0,recBusy=false,recAgain=false;
-const recSig=()=>Object.values(S.ratings).map(r=>r.id+':'+r.stars).sort().join()+'|'+S.settings.providers.join()+S.settings.onlyMine+S.settings.region;
+const recSig=()=>(SV.ai?'ai|':'')+Object.values(S.ratings).map(r=>r.id+':'+r.stars).sort().join()+'|'+S.settings.providers.join()+S.settings.onlyMine+S.settings.region;
 async function viewHome(v){
  if(!SV.hasKey){location.hash='impostazioni';return}
  const L=liked();
  if(L.length<3){return onboarding(v,L.length)}
- v.innerHTML=`<div class="hero"><div><h1>Scelti per te</h1><p class="sub">Basati sui ${L.length} film che ti sono piaciuti${S.settings.onlyMine&&S.settings.providers.length?', solo sulle tue piattaforme':''}. La percentuale indica quanto il film somiglia ai tuoi gusti.</p></div>
+ v.innerHTML=`<div class="hero"><div><h1>Scelti per te</h1><p class="sub">Basati sui ${L.length} film che ti sono piaciuti${S.settings.onlyMine&&S.settings.providers.length?', solo sulle tue piattaforme':''}. La percentuale indica quanto il film somiglia ai tuoi gusti.${SV.ai?' I consigli con ✦ vengono da Gemini: film che condividono temi e atmosfera di quelli che ami.':''}</p></div>
  <div class="row"><label class="toggle"><input type="checkbox" id="onlyMine" ${S.settings.onlyMine?'checked':''}>Solo sulle mie piattaforme</label><button class="btn" id="refresh">↻ Aggiorna</button></div></div>
- <div class="chips" id="recG" style="margin-bottom:18px"></div><div id="recOut">${loading('Analizzo i tuoi gusti e cerco film…')}</div>`;
+ <p class="ainote" id="aiNote" hidden></p><div class="chips" id="recG" style="margin-bottom:18px"></div><div id="recOut">${loading(SV.ai?'Analizzo i tuoi gusti con Gemini: può volerci fino a un minuto…':'Analizzo i tuoi gusti e cerco film…')}</div>`;
  $('#onlyMine').onchange=e=>{S.settings.onlyMine=e.target.checked;S.recs=null;save();viewHome(v)};
- $('#refresh').onclick=()=>{S.recs=null;viewHome(v)};
+ $('#refresh').onclick=()=>{S.recs=null;aiFresh=true;viewHome(v)};
  try{
   const sig=recSig();
   if(!S.recs||S.recs.sig!==sig||Date.now()-S.recs.t>864e5){
    // un calcolo alla volta; se nel frattempo cambiano voti o filtri (o si chiede di
    // aggiornare) il risultato non vale più: si ricalcola con le impostazioni nuove
    if(recBusy){recAgain=true;return}
-   recBusy=true;recAgain=false;let list;
-   try{list=await buildRecs()}finally{recBusy=false}
+   recBusy=true;recAgain=false;let res;
+   try{res=await buildRecs()}finally{recBusy=false}
    if(recAgain||recSig()!==sig){recAgain=false;if(cur==='per-te')viewHome($('#view'));return}
-   S.recs={sig,t:Date.now(),list};save();
+   S.recs={sig,t:Date.now(),list:res.list,aiErr:res.aiErr};save();
   }
   drawRecs();
  }catch(e){recAgain=false;const o=$('#recOut');if(o)o.innerHTML=`<p class="err" role="alert">${errMsg(e)}</p>`}
 }
 function drawRecs(){
  const out=$('#recOut');if(!out)return;
+ const an=$('#aiNote');if(an){const m=aiMsg(S.recs.aiErr);an.hidden=!m;an.textContent=m?m+' Intanto ti mostro i consigli classici.':''}
  const list=S.recs.list.filter(x=>!S.ratings[x.id]&&!S.dismissed[x.id]);
  list.forEach(x=>{if(!META[x.id])META[x.id]=x});
  const gc={};list.forEach(x=>(x.g||[]).forEach(g=>gc[g]=(gc[g]||0)+1));
  $('#recG').innerHTML=`<button class="chip ${recFilter?'':'on'}" data-rf="0" aria-pressed="${!recFilter}">Tutti</button>`+Object.entries(gc).sort((a,b)=>b[1]-a[1]).slice(0,10).filter(([g])=>GENRES[g]).map(([g])=>`<button class="chip ${recFilter==g?'on':''}" data-rf="${g}" aria-pressed="${recFilter==g}">${GENRES[g]}</button>`).join('');
  const shown=list.filter(x=>!recFilter||(x.g||[]).includes(+recFilter));
- out.innerHTML=shown.length?`<div class="cards">${shown.map(x=>card(x,{score:x.score,why:x.why,dismiss:true,avail:x.avail})).join('')}</div>`:
+ out.innerHTML=shown.length?`<div class="cards">${shown.map(x=>card(x,{score:x.score,why:x.why,ai:x.ai,dismiss:true,avail:x.avail})).join('')}</div>`:
   `<div class="empty"><b>Nessun consiglio per ora</b>${S.settings.onlyMine?'Prova a togliere “Solo sulle mie piattaforme” o ad aggiungerne altre nelle Impostazioni.':'Valuta qualche altro film per darmi più indizi.'}</div>`;
  fillProviders(out);
 }
 async function buildRecs(){
  const rated=Object.values(S.ratings);
+ // Gemini lavora in parallelo al calcolo classico; se non risponde restano i consigli classici
+ const aiP=SV.ai?aiRecs(aiFresh).then(items=>({items}),e=>({err:e.message})):null;aiFresh=false;
  await pool(rated.filter(r=>!r.d),5,async r=>{const d=await details(r.id);r.d=compact(d);r.g=r.d.g});
  save();
  const P=profile();const C=new Map();
@@ -504,6 +511,8 @@ async function buildRecs(){
  await pool(disc,4,async q=>{const{_why,...p}=q;
   const r=await api('/discover/movie',{...p,sort_by:'popularity.desc','vote_count.gte':150,watch_region:S.settings.region,with_watch_providers:use?prov:'',with_watch_monetization_types:use?'flatrate|free|ads':''});
   r.results.slice(0,20).forEach((m,i)=>{add(slim(m),.35*(1-i/25),null);const c=C.get(m.id);if(c){if(use)c.avail=true;if(!c.why.length)c.alt=_why}})});
+ let aiErr='';
+ if(aiP){const a=await aiP;if(a.err)aiErr=a.err;else{remember(a.items);a.items.forEach((m,i)=>{add(slim(m),2.4*(1-i/40),null);const c=C.get(m.id);if(c)c.ai={why:m.why,from:m.from}})}}
  let arr=[...C.values()].map(c=>{c.score=c.seed+affinity(c.m,P);return c}).sort((a,b)=>b.score-a.score);
  if(use){
   const res=[];const cand=arr.slice(0,90);
@@ -513,9 +522,47 @@ async function buildRecs(){
    res.push(...chunk.filter(c=>c.avail));
   }arr=res;
  }else arr=arr.slice(0,36);
- return arr.map(c=>{const w=c.why.sort((a,b)=>b[0]-a[0]).map(x=>x[1]).filter((x,i,a)=>a.indexOf(x)===i).slice(0,2);
+ const list=arr.map(c=>{const w=c.why.sort((a,b)=>b[0]-a[0]).map(x=>x[1]).filter((x,i,a)=>a.indexOf(x)===i).slice(0,2);
+  if(c.ai)return{...c.m,score:c.score,avail:use?true:false,ai:true,why:(c.ai.from?'Come '+c.ai.from+': ':'')+c.ai.why};
   return{...c.m,score:c.score,avail:use?true:false,why:w.length?('Perché ti è piaciuto '+w.join(' e ')):(c.alt||'In linea con i tuoi generi preferiti')}});
+ return{list,aiErr};
 }
+/* ---------- Gemini (facoltativo) ---------- */
+let aiFresh=false,aiWarmT=null;const aiWarmIds=new Set();
+function aiMsg(code){return!code||code==='auth'?'':code==='ai_quota'?'Gemini ha esaurito per ora i messaggi gratuiti (riprova più tardi).':code==='ai_key'?'La chiave Gemini non è valida: controlla GEMINI_KEY nel file .env del Raspberry.':code==='ai_model'?'Il modello Gemini indicato in GEMINI_MODEL non esiste.':code==='ai_unreachable'?'Il Raspberry non riesce a raggiungere Gemini.':code==='ai_need_likes'?'':'Gemini non è disponibile in questo momento.'}
+async function aiPost(path,body){const r=await post(path,body);const j=await r.json().catch(()=>({}));if(r.status===401){showLogin();throw new Error('auth')}if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j}
+async function aiRecs(fresh){
+ const rated=Object.values(S.ratings).filter(r=>isId(r.id)&&[1,2,3,4,5].includes(r.stars)).map(r=>({id:+r.id,title:r.title||'',year:yr(r.date),stars:r.stars,note:r.note||''}));
+ const exclude=Object.keys(S.dismissed).filter(isId).map(Number);
+ return(await aiPost('/api/ai/recommend',{rated,exclude,fresh:!!fresh})).items||[];
+}
+// i film appena amati vengono analizzati in gruppo dopo qualche secondo (meno richieste a Gemini)
+function aiWarm(id){if(!SV.ai)return;aiWarmIds.add(+id);clearTimeout(aiWarmT);aiWarmT=setTimeout(()=>{const ids=[...aiWarmIds].slice(0,40);aiWarmIds.clear();aiPost('/api/ai/analyze',{ids}).catch(()=>{})},5000)}
+const aiChips=l=>`<div class="chips">${l.map(x=>`<span class="chip">${esc(x)}</span>`).join('')}</div>`;
+function aiBlock(a){return`<p style="margin:0 0 10px">${esc(a.nucleo)}</p>${aiChips(a.temi||[])}${(a.atmosfera||[]).length||a.ritmo?`<p class="sub" style="margin:10px 0 0">Atmosfera: ${esc((a.atmosfera||[]).join(', ')||'-')}${a.ritmo?' · ritmo '+esc(a.ritmo):''}</p>`:''}`}
+async function aiTaste(){
+ const box=$('#aiTaste');if(!box)return;
+ const ids=liked().sort((a,b)=>b.stars-a.stars||(b.at||0)-(a.at||0)).slice(0,40).map(r=>+r.id);
+ if(!ids.length){box.querySelector('.aib').innerHTML='<p class="sub">Dai 4 o 5 stelle a qualche film e qui vedrai i temi che ti stanno a cuore.</p>';return}
+ try{const an=(await aiPost('/api/ai/analyze',{ids})).analyses||{};const b=$('#aiTaste .aib');if(!b)return;
+  const T={},A={},R={};let n=0;
+  for(const id of ids){const a=an[id];if(!a)continue;n++;const w=W[S.ratings[id]?.stars]??1;
+   for(const t of a.temi||[])T[t]=(T[t]||0)+w;for(const t of a.atmosfera||[])A[t]=(A[t]||0)+w;if(a.ritmo)R[a.ritmo]=(R[a.ritmo]||0)+w}
+  const top=(o,k)=>Object.entries(o).sort((x,y)=>y[1]-x[1]).slice(0,k).map(x=>x[0]);
+  const rit=top(R,1)[0];
+  b.innerHTML=n?`${aiChips(top(T,12))}<p class="sub" style="margin:12px 0 6px">Le atmosfere che preferisci</p>${aiChips(top(A,6))}${rit?`<p class="sub" style="margin:12px 0 0">Ritmo che ami di più: <b>${esc(rit)}</b>. Analisi di ${n} film con Gemini.</p>`:''}`:'<p class="sub">Analisi non ancora disponibili.</p>';
+ }catch(e){const b=$('#aiTaste .aib');if(b)b.innerHTML=`<p class="err" role="alert">${esc(aiMsg(e.message)||errMsg(e))}</p>`}
+}
+async function aiMovie(id,my,ask){
+ const box=$('#aiBox');if(!box||!SV.ai)return;
+ box.hidden=false;const b=box.querySelector('.aib');
+ if(ask)b.innerHTML=loading('Chiedo a Gemini…');
+ try{const a=((await aiPost('/api/ai/analyze',{ids:[+id],cached_only:!ask})).analyses||{})[id];if(my!==movieSeq)return;
+  b.innerHTML=a?aiBlock(a):'<button class="btn sm" id="aiAsk">✦ Chiedi a Gemini</button>';
+  const k=$('#aiAsk');if(k)k.onclick=()=>aiMovie(id,my,true);
+ }catch(e){if(my===movieSeq)b.innerHTML=`<p class="err" role="alert">${esc(aiMsg(e.message)||errMsg(e))}</p>`}
+}
+
 let obSeq=0,obList=null;
 async function onboarding(v,n){
  v.innerHTML=`<h1>Iniziamo dai tuoi gusti</h1><p class="sub">Dai un voto ad almeno 3 film che ti sono piaciuti (4 o 5 stelle) e preparo i consigli. Hai <span id="obn">${n}</span> su 3. Puoi anche cercarne uno preciso.</p>
@@ -664,6 +711,7 @@ function viewStats(v){
  v.innerHTML=`<h1>${gTop[0]?'Sei un tipo da '+esc(GENRES[gTop[0][0]].toLowerCase())+(gTop[1]?' e '+esc(GENRES[gTop[1][0]].toLowerCase()):''):'I tuoi gusti'}</h1>
  <p class="sub">Il ritratto dei tuoi gusti a partire da ${all.length} film valutati.${hate.length?' Generi che tendi a non amare: '+esc(hate.join(', '))+'.':''}</p>
  <div class="kpis"><div class="kpi"><b>${all.length}</b><span>film visti</span></div><div class="kpi"><b>${avg.toFixed(1)}</b><span>voto medio</span></div><div class="kpi"><b>${liked().length}</b><span>ti sono piaciuti (★4+)</span></div><div class="kpi"><b>${Math.round(mins/60)}</b><span>ore di film</span></div><div class="kpi"><b>${Object.keys(S.watch).length}</b><span>in lista da vedere</span></div></div>
+ ${SV.ai?`<section class="panel" id="aiTaste" style="margin:16px 0"><h2 style="margin-top:0">✦ Di cosa parlano davvero i film che ami</h2><p class="sub">Temi, atmosfera e ritmo secondo Gemini, pesati dai tuoi voti.</p><div class="aib">${loading('Chiedo a Gemini…')}</div></section>`:''}
  <div class="cols">
  <section class="panel"><h2 style="margin-top:0">Generi preferiti</h2><p class="sub">Peso dato dai tuoi voti: 5 stelle contano di più, i voti bassi tolgono punti.</p>${gTop.length?bars(gTop.map(([g,s])=>[GENRES[g],s,(gl[g]||0)+' su '+gn[g]+' ★4+']),gTop[0][1]):'<p class="sub">Servono più voti alti.</p>'}</section>
  <section class="panel"><h2 style="margin-top:0">Come voti</h2>${bars(dist.map(([n,c])=>['★'.repeat(n),c]),Math.max(...dist.map(d=>d[1]),1),'',x=>x+' film')}</section>
@@ -672,6 +720,7 @@ function viewStats(v){
  <section class="panel"><h2 style="margin-top:0">Decenni</h2>${decs.length?bars(decs.map(([d,o])=>["Anni "+(d>=2000?d:String(d).slice(2)),o.n,o.n+' · ★'+(o.s/o.n).toFixed(1)]),Math.max(...decs.map(d=>d[1].n))):''}</section>
  <section class="panel"><h2 style="margin-top:0">Temi che ricorrono</h2>${kws.length?`<div class="chips">${kws.map(([n])=>`<span class="chip">${esc(n)}</span>`).join('')}</div><p class="sub" style="margin-top:12px">Li uso per trovare film simili anche fuori dai tuoi generi abituali.</p>`:'<p class="sub">Ancora pochi dati.</p>'}</section>
  </div>`;
+ if(SV.ai)aiTaste();
 }
 
 /* ---------- IMPOSTAZIONI ---------- */
@@ -700,6 +749,10 @@ async function viewSettings(v){
   <p class="sub">I consigli e la ricerca mostrano solo film inclusi nell'abbonamento di queste piattaforme (puoi disattivarlo dal filtro “Solo sulle mie piattaforme”).</p>
   <div class="row" style="margin-bottom:12px"><input type="search" id="pq" placeholder="Filtra piattaforme" aria-label="Filtra piattaforme" style="flex:1 1 220px"><span id="pcount" class="sub" style="margin:0"></span></div>
   <div id="pOut">${SV.hasKey?loading('Carico le piattaforme…'):'<p class="sub">Inserisci prima la chiave TMDB.</p>'}</div>
+ </section>
+ <section class="panel" style="margin-top:16px"><h2 style="margin-top:0">4 · Gemini <span class="aitag">facoltativo</span></h2>
+  ${SV.ai?`<p class="okc">Gemini attivo (${esc(SV.aiModel)}).</p><p class="sub">I consigli con ✦ nascono dai temi e dall'atmosfera dei film che ami, non solo da generi e parole chiave. Ogni titolo proposto viene verificato su TMDB. La chiave è nel file .env del Raspberry e non arriva mai ai dispositivi.</p>`:
+  `<p class="sub">Con una chiave gratuita di Gemini, CineGusto capisce di cosa parlano davvero i film che ami (Solaris: lutto e memoria, non solo spazio) e ti propone film affini anche di generi diversi.</p><ol class="steps"><li>Crea una chiave su <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.</li><li>Sul Raspberry aggiungila al file .env: <code>GEMINI_KEY=…</code></li><li>Riavvia: <code>sudo systemctl restart cinegusto</code></li></ol>`}
  </section>`;
  const sk=$('#savekey');
  if(sk)sk.onclick=async()=>{const key=$('#key').value.trim();if(!key){$('#keyst').innerHTML='<span class="err">Incolla prima la chiave.</span>';return}
@@ -796,6 +849,7 @@ async function openMovie(id){
    ${!r&&P.n?`<p style="margin:0 0 10px"><span class="match ${sc>=75?'hi':''}" style="position:static">${sc}% affine ai tuoi gusti</span></p>`:''}
    <p>${esc(d.overview||'Trama non disponibile in italiano.')}</p>
    <p class="facts">${dir.length?'Regia: '+esc(dir.join(', '))+'<br>':''}${cast.length?'Con: '+esc(cast.join(', ')):''}</p>
+   ${SV.ai?'<div class="box" id="aiBox" hidden><h4>✦ Di cosa parla davvero</h4><div class="aib"></div></div>':''}
    <div class="box"><h4>${r?'Il tuo voto':"L'hai visto? Dagli un voto"}</h4>${starsHTML(id,r?.stars||0,true)}
     <textarea id="note" placeholder="Nota personale: cosa ti è piaciuto?" aria-label="Nota personale" style="margin-top:8px;${r?'':'display:none'}">${esc(r?.note||'')}</textarea>
     <div class="row" style="margin-top:10px"><button class="btn" data-wl="${id}">${S.watch[id]?'✓ In lista':'+ Da vedere'}</button>${r?`<button class="btn ghost" data-unrate="${id}">Rimuovi voto</button>`:`<button class="btn ghost" data-dismiss="${id}">Non mi interessa</button>`}${tr?`<a class="btn ghost" href="https://www.youtube.com/watch?v=${encodeURIComponent(tr.key)}" target="_blank" rel="noopener">▶ Trailer</a>`:''}</div></div>
@@ -805,6 +859,7 @@ async function openMovie(id){
    ${rel.length?`<h4 style="margin:18px 0 8px">Se ti piace questo</h4><div class="strip">${rel.map(m=>`<button data-open="${esc(m.id)}">${m.poster_path?`<img src="${img(m.poster_path,'w185')}" alt="" loading="lazy">`:'<div class="ni"></div>'}<span>${esc(m.title)}</span></button>`).join('')}</div>`:''}
   </div></div>`;
   md.querySelector('.close').focus();
+  aiMovie(id,my,false);
   const nt=$('#note');if(nt)nt.onchange=()=>{if(S.ratings[id]){S.ratings[id].note=nt.value.trim();save();toast('Nota salvata')}};
  }catch(e){if(my===movieSeq){md.innerHTML=`${MBARE}<p class="err" role="alert" style="padding:40px 24px">${errMsg(e)}</p>`;md.querySelector('.close').focus()}}
 }
@@ -861,7 +916,7 @@ async function boot(){
   const me=await (await fetch('/api/me',{credentials:'same-origin',cache:'no-store'})).json();
   SV.authRequired=!!me.auth_required;
   if(me.auth_required&&!me.logged_in){showLogin();return}
-  SV.hasKey=!!me.has_key;SV.keySource=me.key_source||'';
+  SV.hasKey=!!me.has_key;SV.keySource=me.key_source||'';SV.ai=!!me.ai;SV.aiModel=me.ai_model||'';
   await pull();flush();cur='';render();
  }catch(e){$('#view').innerHTML=`<div class="empty"><b>Raspberry non raggiungibile</b>Controlla che CineGusto sia avviato e di essere sulla rete di casa.<br><br><button class="btn" id="retry">Riprova</button></div>`;$('#retry').onclick=boot}
 }
