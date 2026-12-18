@@ -67,7 +67,10 @@ class TestCompatibilita(unittest.TestCase):
         for path in (SERVER, os.path.join(ROOT, "tests", "fake_tmdb.py"), os.path.join(ROOT, "tests", "helpers.py"),
                      os.path.join(ROOT, "tests", "fake_gemini.py"), os.path.join(ROOT, "tests", "test_gemini.py"),
                      os.path.abspath(__file__)):
-            ast.parse(read(path), filename=path, feature_version=(3, 7))
+            if sys.version_info >= (3, 8):
+                ast.parse(read(path), filename=path, feature_version=(3, 7))
+            else:  # feature_version esiste dalla 3.8; su Python 3.7 basta compilare il file
+                ast.parse(read(path), filename=path)
 
     def test_nessuna_api_successiva_a_python37(self):
         tree = ast.parse(read(SERVER))

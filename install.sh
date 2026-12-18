@@ -52,7 +52,7 @@ if [ "$SRC" != "$DEST" ]; then
     rm -rf "$NEW"
   }
   trap ripristina EXIT
-  cp -r "$SRC/server" "$SRC/public" "$NEW/"
+  cp -R "$SRC/server" "$SRC/public" "$NEW/"
   for d in server public; do
     if [ -d "$DEST/$d" ]; then mv "$DEST/$d" "$NEW/$d.vecchia"; fi
     mv "$NEW/$d" "$DEST/$d"
@@ -97,7 +97,7 @@ case "$HOST_VAL" in ""|0.0.0.0) CHECK_HOST=127.0.0.1; SHOW_HOST="" ;; *) CHECK_H
 
 # Sul Pi 1 Python impiega qualche secondo a partire
 printf "== Attendo l'avvio"
-for i in $(seq 1 30); do
+for _ in $(seq 1 30); do
   if "$PY" -c "import urllib.request,sys;urllib.request.urlopen('http://$CHECK_HOST:$PORT_VAL/api/health',timeout=2)" 2>/dev/null; then
     echo " ok"
     IP="${SHOW_HOST:-$(hostname -I | awk '{print $1}')}"
