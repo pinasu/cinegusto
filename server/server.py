@@ -65,7 +65,9 @@ SECURE_COOKIE = os.environ.get("SECURE_COOKIE", "0").strip() == "1"
 # separati da virgola; "*" disattiva il controllo. Vuota per impostazione predefinita.
 # Gemini (facoltativo): analisi dei temi dei film e consigli "per affinità profonda"
 GEMINI_KEY = os.environ.get("GEMINI_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+# Vuota (predefinito): il server sceglie da solo il modello Flash stabile più recente tra
+# quelli che la chiave può usare, così un modello ritirato da Google non blocca l'app.
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "").strip()
 GEMINI_API = os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta").strip().rstrip("/")
 ALLOWED_HOSTS = frozenset(h.lower().rstrip(".") for h in re.split(r"[,\s]+", os.environ.get("ALLOWED_HOSTS", "")) if h)
 
@@ -691,6 +693,85 @@ class Gemini:
     def enabled(self):
         return bool(GEMINI_KEY)
 
+    # --- scelta del modello --------------------------------------------------
+    # Google ritira i modelli in fretta (gemini-2.5-flash nel dicembre 2026). Senza
+    # GEMINI_MODEL il server chiede l'elenco dei modelli disponibili per la chiave e usa
+    # il Flash stabile più recente (es. gemini-3.8-flash); se un giorno sparisce, sceglie
+    # di nuovo. Con GEMINI_MODEL usa quello indicato e basta.
+    MODEL_RE = re.compile(r"^gemini-(\d+(?:\.\d+)?)-flash(-lite)?$")
+    auto_model = None
+    auto_t = 0.0
+
+    def current_model(self):
+        """Modello in uso, oppure None se è automatico e non ancora scelto."""
+        return GEMINI_MODEL or self.auto_model
+
+    def model(self):
+        if GEMINI_MODEL:
+            return GEMINI_MODEL
+        if self.auto_model and time.time() - self.auto_t < 86400:
+            return self.auto_model
+        names = self._list_models()
+        ranked = []
+        for n in names:
+            m = self.MODEL_RE.match(n)
+            if m:
+                ranked.append(((1 if not m.group(2) else 0, float(m.group(1))), n))  # Flash prima di Flash-Lite
+        ranked.sort(reverse=True)
+        self.candidates = [n for _, n in ranked]
+        best = ranked[0] if ranked else None
+        if not best:
+            log.error("Gemini: nessun modello Flash disponibile per questa chiave (trovati: %s). "
+                      "Indica un modello con GEMINI_MODEL nel file .env", ", ".join(names[:15]) or "nessuno")
+            raise AIError(502, "ai_model")
+        if best[1] != self.auto_model:
+            log.info("Gemini: scelto in automatico il modello %s (disponibili: %s)", best[1], ", ".join(self.candidates[:6]))
+        self.auto_model, self.auto_t = best[1], time.time()
+        return best[1]
+
+    candidates = []
+
+    def fallback_model(self, tried):
+        """Un altro modello Flash disponibile (in ordine di preferenza), se c'è."""
+        for n in self.candidates:
+            if n not in tried:
+                return n
+        return None
+
+    def _list_models(self):
+        names, token = [], ""
+        for _ in range(5):
+            url = "%s/models?pageSize=1000%s" % (GEMINI_API, "&pageToken=" + token if token else "")
+            req = Request(url, headers={"x-goog-api-key": GEMINI_KEY, "User-Agent": "CineGusto/" + VERSION})
+            try:
+                with urlopen(req, timeout=30) as r:
+                    data = json.loads(r.read().decode("utf-8"))
+            except HTTPError as e:
+                try:
+                    detail = e.read()[:2000].decode("utf-8", "replace")
+                except Exception:
+                    detail = ""
+                if e.code in (401, 403) or "API_KEY_INVALID" in detail or "API key not valid" in detail:
+                    raise AIError(502, "ai_key")
+                if e.code == 429:
+                    raise AIError(429, "ai_quota")
+                log.warning("Gemini: elenco dei modelli non disponibile (HTTP %d)", e.code)
+                raise AIError(502, "ai_http_%d" % e.code)
+            except (http.client.InvalidURL, ValueError):
+                log.error("Richiesta a Gemini non valida: controlla GEMINI_API_BASE")
+                raise AIError(502, "ai_config")
+            except (URLError, OSError, http.client.HTTPException) as e:
+                log.warning("Gemini non raggiungibile: %s", getattr(e, "reason", None) or type(e).__name__)
+                raise AIError(504, "ai_unreachable")
+            for m in data.get("models") or []:
+                if isinstance(m, dict) and "generateContent" in (m.get("supportedGenerationMethods") or []):
+                    n = str(m.get("name") or "")
+                    names.append(n[len("models/"):] if n.startswith("models/") else n)
+            token = data.get("nextPageToken") or ""
+            if not token:
+                break
+        return names
+
     # --- chiamata all'API --------------------------------------------------
     def _generate(self, prompt, schema, temperature):
         if not self.enabled:
@@ -701,14 +782,17 @@ class Gemini:
             "generationConfig": {"responseMimeType": "application/json", "responseSchema": schema,
                                  "temperature": temperature, "maxOutputTokens": 8192},
         }).encode("utf-8")
-        url = "%s/models/%s:generateContent" % (GEMINI_API, GEMINI_MODEL)
         # la chiave va nell'intestazione, mai nell'indirizzo: così non finisce nei log
         headers = {"Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY,
                    "User-Agent": "CineGusto/" + VERSION}
         if not self.call_lock.acquire(timeout=150):
             raise AIError(503, "ai_busy")
         try:
-            for attempt in range(2):
+            model = self.model()
+            url = "%s/models/%s:generateContent" % (GEMINI_API, model)
+            retried_404 = False
+            tried = [model]
+            for attempt in range(4):
                 try:
                     with urlopen(Request(url, data=body, headers=headers, method="POST"), timeout=120) as r:
                         raw = r.read()
@@ -718,15 +802,39 @@ class Gemini:
                         detail = e.read()[:2000].decode("utf-8", "replace")
                     except Exception:
                         detail = ""
-                    if e.code in (500, 502, 503, 504) and attempt == 0:
-                        time.sleep(2)
-                        continue
+                    if e.code in (500, 502, 503, 504):
+                        # 503 = Gemini sovraccarico: col piano gratuito succede spesso e passa
+                        # in pochi secondi. Si riprova con attese crescenti; in automatico,
+                        # all'ultimo tentativo si passa a un altro modello Flash disponibile.
+                        if attempt < 2:
+                            log.info("Gemini %s: HTTP %d (sovraccarico?), riprovo tra %ds", model, e.code, 3 * (attempt + 1))
+                            time.sleep(3 * (attempt + 1))
+                            continue
+                        if attempt == 2 and not GEMINI_MODEL:
+                            alt = self.fallback_model(tried)
+                            if alt:
+                                log.info("Gemini %s ancora sovraccarico: provo %s", model, alt)
+                                model = alt
+                                tried.append(alt)
+                                url = "%s/models/%s:generateContent" % (GEMINI_API, model)
+                                continue
+                        log.warning("Gemini: errore HTTP %d dopo %d tentativi", e.code, attempt + 1)
+                        raise AIError(503, "ai_overloaded")
                     if e.code == 429:
                         raise AIError(429, "ai_quota")
                     if e.code in (401, 403) or "API_KEY_INVALID" in detail or "API key not valid" in detail:
                         raise AIError(502, "ai_key")
+                    if e.code == 404 and not GEMINI_MODEL and not retried_404:
+                        # il modello scelto in automatico è stato ritirato: se ne sceglie un altro
+                        retried_404 = True
+                        self.auto_model = None
+                        model = self.model()
+                        tried.append(model)
+                        url = "%s/models/%s:generateContent" % (GEMINI_API, model)
+                        continue
                     if e.code == 404:
-                        log.error("Gemini: modello %r non trovato, controlla GEMINI_MODEL", GEMINI_MODEL)
+                        log.error("Gemini: modello %r non disponibile per questa chiave. Togli GEMINI_MODEL dal "
+                                  "file .env per sceglierlo in automatico", model)
                         raise AIError(502, "ai_model")
                     log.warning("Gemini: errore HTTP %d", e.code)
                     raise AIError(502, "ai_http_%d" % e.code)
@@ -739,6 +847,8 @@ class Gemini:
                         continue
                     log.warning("Gemini non raggiungibile: %s", getattr(e, "reason", None) or type(e).__name__)
                     raise AIError(504, "ai_unreachable")
+            else:
+                raise AIError(503, "ai_overloaded")
         finally:
             self.call_lock.release()
         try:
@@ -756,7 +866,7 @@ class Gemini:
             log.warning("Gemini: risposta non utilizzabile (%s)", reason or "JSON non valido")
             raise AIError(502, "ai_bad_response")
         usage = data.get("usageMetadata") or {}
-        log.info("Gemini %s: %s token", GEMINI_MODEL, usage.get("totalTokenCount", "?"))
+        log.info("Gemini %s: %s token", model, usage.get("totalTokenCount", "?"))
         if not isinstance(out, dict):
             raise AIError(502, "ai_bad_response")
         return out
@@ -857,7 +967,7 @@ class Gemini:
         if len(liked) < 1:
             raise AIError(400, "ai_need_likes")
         disliked = [r for r in rated if r["stars"] <= 2][:25]
-        key = hashlib.sha256(json.dumps([GEMINI_MODEL, sorted((r["id"], r["stars"], r["note"]) for r in rated),
+        key = hashlib.sha256(json.dumps([sorted((r["id"], r["stars"], r["note"]) for r in rated),
                                          sorted(exclude)]).encode()).hexdigest()
         now = time.time()
         with self.lock:
@@ -1195,7 +1305,7 @@ class Handler(BaseHTTPRequestHandler):
                     "has_key": bool(APP.config.tmdb_key()) if self.authed() else None,
                     "key_source": APP.config.key_source() if self.authed() else None,
                     "ai": APP.ai.enabled if self.authed() else None,
-                    "ai_model": (GEMINI_MODEL if APP.ai.enabled else None) if self.authed() else None,
+                    "ai_model": ((APP.ai.current_model() or "auto") if APP.ai.enabled else None) if self.authed() else None,
                     "version": VERSION})
             if path.startswith("/api/"):
                 if not self.authed():
@@ -1297,7 +1407,7 @@ class Handler(BaseHTTPRequestHandler):
                                              fresh=body.get("fresh") is True)
                 except (AIError, TMDBError) as e:
                     return self.send_json(e.status, {"error": e.code})
-                return self.send_json(200, {"items": items, "model": GEMINI_MODEL})
+                return self.send_json(200, {"items": items, "model": APP.ai.current_model()})
             if path == "/api/config":
                 body = self.read_json_body()
                 if ENV_TMDB_KEY:
@@ -1325,6 +1435,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(500, {"error": "server"})
             except Exception:
                 pass
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        # Un telefono che va in stand-by chiude le sue connessioni senza avvisare:
+        # non è un errore del server e non va scritto nel log come tale.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, socket.timeout)):
+            return
+        ThreadingHTTPServer.handle_error(self, request, client_address)
 
 
 class App:
@@ -1361,7 +1483,7 @@ def main():
 
     threading.Thread(target=flusher, daemon=True).start()
 
-    httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    httpd = Server((HOST, PORT), Handler)
     httpd.daemon_threads = True
 
     def shutdown(signum, frame):
@@ -1381,7 +1503,7 @@ def main():
     if not APP.config.tmdb_key():
         log.warning("Chiave TMDB non ancora configurata: inseriscila dalle Impostazioni dell'app o in .env (TMDB_KEY).")
     if APP.ai.enabled:
-        log.info("Gemini attivo (%s): consigli per temi e atmosfera.", GEMINI_MODEL)
+        log.info("Gemini attivo (%s): consigli per temi e atmosfera.", GEMINI_MODEL or "modello scelto in automatico")
     try:
         httpd.serve_forever(poll_interval=0.5)
     finally:
