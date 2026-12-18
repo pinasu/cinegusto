@@ -13,6 +13,8 @@ Cosa fa:
   * conserva voti, lista "da vedere", film scartati e preferenze in
     data/state.json (scritture atomiche, salvataggio differito, backup giornalieri)
   * protegge tutto con una password opzionale (cookie firmato HMAC)
+  * facoltativo: con GEMINI_KEY chiede a Gemini di cosa parlano davvero i film
+    che ami e film affini per temi e atmosfera, verificati uno a uno su TMDB
 
 Configurazione tramite variabili d'ambiente: vedi README.md o .env.example.
 """
@@ -34,6 +36,7 @@ import sys
 import threading
 import time
 import gzip
+import unicodedata
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
@@ -60,6 +63,10 @@ LOG_REQUESTS = os.environ.get("LOG_REQUESTS", "0").strip() == "1"
 SECURE_COOKIE = os.environ.get("SECURE_COOKIE", "0").strip() == "1"
 # Nomi in più con cui aprire l'app (oltre a indirizzi IP, localhost e nome del Raspberry),
 # separati da virgola; "*" disattiva il controllo. Vuota per impostazione predefinita.
+# Gemini (facoltativo): analisi dei temi dei film e consigli "per affinità profonda"
+GEMINI_KEY = os.environ.get("GEMINI_KEY", "").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+GEMINI_API = os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta").strip().rstrip("/")
 ALLOWED_HOSTS = frozenset(h.lower().rstrip(".") for h in re.split(r"[,\s]+", os.environ.get("ALLOWED_HOSTS", "")) if h)
 
 MAX_BODY = 4 * 1024 * 1024
@@ -565,6 +572,412 @@ class TMDBProxy:
 
 
 # --------------------------------------------------------------------------
+# Gemini (facoltativo): di cosa parla davvero un film, e film affini
+# --------------------------------------------------------------------------
+# Le parole chiave di TMDB descrivono soprattutto l'ambientazione (Solaris: "spazio",
+# "stazione spaziale"). Un modello linguistico coglie il nucleo (lutto, memoria, rimorso)
+# e propone film che lo condividono anche in tutt'altro contesto. Ogni titolo proposto
+# viene cercato su TMDB: quelli che non esistono, o che non si riconoscono con certezza,
+# vengono scartati, quindi l'app mostra solo film veri, con locandina e piattaforme.
+
+class AIError(Exception):
+    def __init__(self, status, code):
+        Exception.__init__(self, code)
+        self.status, self.code = status, code
+
+
+def norm_title(s):
+    """Titolo confrontabile: minuscolo, senza accenti, punteggiatura né articoli iniziali."""
+    s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode("ascii").lower()
+    s = re.sub(r"&", " and ", s)
+    s = re.sub(r"[^a-z0-9]+", " ", s).strip()
+    return re.sub(r"^(the|a|an|il|lo|la|i|gli|le|un|una|uno|l) ", "", s)
+
+
+def clip(s, n):
+    s = re.sub(r"\s+", " ", str(s or "")).strip()
+    return s if len(s) <= n else s[:n - 1].rstrip() + "…"
+
+
+def str_list(v, n, size):
+    out = []
+    for x in v if isinstance(v, list) else []:
+        x = clip(x, size)
+        if x and x.lower() not in (o.lower() for o in out):
+            out.append(x)
+    return out[:n]
+
+
+def parallel(items, fn, workers=4):
+    """fn su ogni elemento, al massimo `workers` alla volta; un errore dà None."""
+    out = [None] * len(items)
+    idx = [0]
+    lock = threading.Lock()
+
+    def run():
+        while True:
+            with lock:
+                i = idx[0]
+                idx[0] += 1
+            if i >= len(items):
+                return
+            try:
+                out[i] = fn(items[i])
+            except Exception:
+                out[i] = None
+
+    ts = [threading.Thread(target=run, daemon=True) for _ in range(min(workers, len(items)))]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    return out
+
+
+ANALYSIS_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {"analisi": {"type": "ARRAY", "items": {
+        "type": "OBJECT",
+        "properties": {
+            "id": {"type": "INTEGER"},
+            "nucleo": {"type": "STRING"},
+            "temi": {"type": "ARRAY", "items": {"type": "STRING"}},
+            "atmosfera": {"type": "ARRAY", "items": {"type": "STRING"}},
+            "ritmo": {"type": "STRING", "enum": ["lento", "medio", "serrato"]},
+        },
+        "required": ["id", "nucleo", "temi", "atmosfera", "ritmo"]}}},
+    "required": ["analisi"],
+}
+SUGGEST_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {"suggerimenti": {"type": "ARRAY", "items": {
+        "type": "OBJECT",
+        "properties": {
+            "titolo": {"type": "STRING"},
+            "anno": {"type": "INTEGER"},
+            "da_id": {"type": "INTEGER"},
+            "motivo": {"type": "STRING"},
+        },
+        "required": ["titolo", "anno", "da_id", "motivo"]}}},
+    "required": ["suggerimenti"],
+}
+SYSTEM_PROMPT = (
+    "Sei un critico cinematografico colto e preciso. Guardi oltre il genere e l'ambientazione: "
+    "ti interessa di cosa parla davvero un film (temi umani, domande, emozioni), la sua atmosfera "
+    "e il suo ritmo. Citi solo film realmente esistenti, con titolo e anno corretti. "
+    "Scrivi in italiano. Rispondi solo con il JSON richiesto.")
+
+
+class Gemini:
+    """Client minimo dell'API Gemini (generateContent con risposta JSON) più due cache:
+    le analisi dei film su disco (data/ai.json: un film si analizza una volta sola) e i
+    consigli in memoria per 12 ore (il piano gratuito ha pochi messaggi al giorno)."""
+
+    MAX_FILMS = 3000
+    BATCH = 10
+    REC_TTL = 12 * 3600
+
+    def __init__(self, tmdb):
+        self.tmdb = tmdb
+        self.path = os.path.join(DATA_DIR, "ai.json")
+        self.lock = threading.Lock()
+        self.call_lock = threading.Lock()  # una richiesta a Gemini alla volta
+        data = read_json(self.path, {})
+        films = data.get("films")
+        self.films = films if isinstance(films, dict) else {}
+        self.recs = OrderedDict()
+
+    @property
+    def enabled(self):
+        return bool(GEMINI_KEY)
+
+    # --- chiamata all'API --------------------------------------------------
+    def _generate(self, prompt, schema, temperature):
+        if not self.enabled:
+            raise AIError(409, "ai_off")
+        body = json.dumps({
+            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "responseSchema": schema,
+                                 "temperature": temperature, "maxOutputTokens": 8192},
+        }).encode("utf-8")
+        url = "%s/models/%s:generateContent" % (GEMINI_API, GEMINI_MODEL)
+        # la chiave va nell'intestazione, mai nell'indirizzo: così non finisce nei log
+        headers = {"Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY,
+                   "User-Agent": "CineGusto/" + VERSION}
+        if not self.call_lock.acquire(timeout=150):
+            raise AIError(503, "ai_busy")
+        try:
+            for attempt in range(2):
+                try:
+                    with urlopen(Request(url, data=body, headers=headers, method="POST"), timeout=120) as r:
+                        raw = r.read()
+                    break
+                except HTTPError as e:
+                    try:
+                        detail = e.read()[:2000].decode("utf-8", "replace")
+                    except Exception:
+                        detail = ""
+                    if e.code in (500, 502, 503, 504) and attempt == 0:
+                        time.sleep(2)
+                        continue
+                    if e.code == 429:
+                        raise AIError(429, "ai_quota")
+                    if e.code in (401, 403) or "API_KEY_INVALID" in detail or "API key not valid" in detail:
+                        raise AIError(502, "ai_key")
+                    if e.code == 404:
+                        log.error("Gemini: modello %r non trovato, controlla GEMINI_MODEL", GEMINI_MODEL)
+                        raise AIError(502, "ai_model")
+                    log.warning("Gemini: errore HTTP %d", e.code)
+                    raise AIError(502, "ai_http_%d" % e.code)
+                except (http.client.InvalidURL, ValueError):
+                    log.error("Richiesta a Gemini non valida: controlla GEMINI_API_BASE e GEMINI_MODEL")
+                    raise AIError(502, "ai_config")
+                except (URLError, OSError, http.client.HTTPException) as e:
+                    if attempt == 0:
+                        time.sleep(1)
+                        continue
+                    log.warning("Gemini non raggiungibile: %s", getattr(e, "reason", None) or type(e).__name__)
+                    raise AIError(504, "ai_unreachable")
+        finally:
+            self.call_lock.release()
+        try:
+            data = json.loads(raw.decode("utf-8"))
+            cand = (data.get("candidates") or [{}])[0]
+            parts = (cand.get("content") or {}).get("parts") or []
+            text = "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought"))
+            out = json.loads(text)
+        except (ValueError, AttributeError, IndexError, TypeError):
+            reason = ""
+            try:
+                reason = cand.get("finishReason") or (data.get("promptFeedback") or {}).get("blockReason") or ""
+            except Exception:
+                pass
+            log.warning("Gemini: risposta non utilizzabile (%s)", reason or "JSON non valido")
+            raise AIError(502, "ai_bad_response")
+        usage = data.get("usageMetadata") or {}
+        log.info("Gemini %s: %s token", GEMINI_MODEL, usage.get("totalTokenCount", "?"))
+        if not isinstance(out, dict):
+            raise AIError(502, "ai_bad_response")
+        return out
+
+    # --- dati TMDB per l'analisi ------------------------------------------
+    def _tmdb_json(self, path, query):
+        body, gz = self.tmdb.fetch(path, query)
+        return json.loads((gzip.decompress(body) if gz else body).decode("utf-8"))
+
+    def _facts(self, mid):
+        d = self._tmdb_json("/movie/%d" % mid, [("language", "it-IT"), ("append_to_response", "credits,keywords")])
+        year = str(d.get("release_date") or "")[:4]
+        return {
+            "id": mid, "title": clip(d.get("title"), 120), "original": clip(d.get("original_title"), 120), "year": year,
+            "genres": [clip(g.get("name"), 30) for g in d.get("genres") or [] if isinstance(g, dict)][:4],
+            "director": [clip(c.get("name"), 60) for c in (d.get("credits") or {}).get("crew") or []
+                         if isinstance(c, dict) and c.get("job") == "Director"][:2],
+            "keywords": [clip(k.get("name"), 40) for k in (d.get("keywords") or {}).get("keywords") or [] if isinstance(k, dict)][:12],
+            "overview": clip(d.get("overview"), 700),
+        }
+
+    # --- analisi -------------------------------------------------------------
+    def cached(self, ids):
+        with self.lock:
+            return {str(i): self.films[str(i)] for i in ids if str(i) in self.films}
+
+    def analyze(self, ids):
+        """Analisi dei film indicati: quelle già fatte dalla cache, le altre con Gemini
+        (a gruppi di BATCH film per richiesta). Restituisce {id: analisi}."""
+        have = self.cached(ids)
+        missing = [i for i in ids if str(i) not in have]
+        if not missing:
+            return have
+        if not self.enabled:
+            raise AIError(409, "ai_off")
+        facts = [f for f in parallel(missing, self._facts) if f]
+        for start in range(0, len(facts), self.BATCH):
+            group = facts[start:start + self.BATCH]
+            lines = []
+            for f in group:
+                lines.append("[id %d] %s%s (%s)%s%s\n  Generi: %s. Parole chiave TMDB: %s.\n  Trama: %s" % (
+                    f["id"], f["title"], " / " + f["original"] if f["original"] and f["original"] != f["title"] else "",
+                    f["year"] or "anno ignoto", " — regia di " if f["director"] else "", ", ".join(f["director"]),
+                    ", ".join(f["genres"]) or "-", ", ".join(f["keywords"]) or "-", f["overview"] or "-"))
+            prompt = (
+                "Per ciascuno di questi film descrivi di cosa parla DAVVERO, al di là del genere e "
+                "dell'ambientazione (esempio: Solaris non parla di spazio ma di lutto, memoria e senso di colpa).\n"
+                "Per ogni film:\n"
+                "- nucleo: una frase (max 160 caratteri) sul cuore del film;\n"
+                "- temi: da 3 a 6 temi profondi, 1-3 parole ciascuno, minuscoli (es. \"elaborazione del lutto\");\n"
+                "- atmosfera: da 2 a 4 aggettivi o brevi espressioni sul tono (es. \"malinconica\", \"ipnotica\");\n"
+                "- ritmo: lento, medio o serrato.\n"
+                "Usa lo stesso id indicato tra parentesi quadre. Se un film non lo conosci bene, basati sulla trama.\n\n"
+                + "\n\n".join(lines))
+            out = self._generate(prompt, ANALYSIS_SCHEMA, 0.3)
+            now = int(time.time())
+            known = set(f["id"] for f in group)
+            by_id = {f["id"]: f for f in group}
+            new = {}
+            for a in out.get("analisi") or []:
+                if not isinstance(a, dict):
+                    continue
+                try:
+                    mid = int(a.get("id"))
+                except (TypeError, ValueError):
+                    continue
+                if mid not in known:
+                    continue
+                item = {"title": by_id[mid]["title"], "year": by_id[mid]["year"],
+                        "nucleo": clip(a.get("nucleo"), 220), "temi": str_list(a.get("temi"), 6, 40),
+                        "atmosfera": str_list(a.get("atmosfera"), 4, 30),
+                        "ritmo": a.get("ritmo") if a.get("ritmo") in ("lento", "medio", "serrato") else "",
+                        "t": now}
+                if item["nucleo"] and item["temi"]:
+                    new[str(mid)] = item
+            if new:
+                self._save(new)
+                have.update(new)
+        return have
+
+    def _save(self, new):
+        with self.lock:
+            self.films.update(new)
+            if len(self.films) > self.MAX_FILMS:
+                for k in sorted(self.films, key=lambda k: self.films[k].get("t", 0))[:len(self.films) - self.MAX_FILMS]:
+                    del self.films[k]
+            data = json.dumps({"v": 1, "films": self.films}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            try:
+                atomic_write(self.path, data)
+            except OSError as e:
+                log.error("Salvataggio delle analisi non riuscito: %s", e)
+
+    # --- consigli --------------------------------------------------------------
+    def recommend(self, rated, exclude, fresh=False, count=24):
+        """rated: [{id, title, year, stars, note}] dei film votati. Restituisce film
+        proposti da Gemini e verificati su TMDB, ciascuno con il film amato da cui nasce."""
+        liked = sorted((r for r in rated if r["stars"] >= 4), key=lambda r: -r["stars"])[:30]
+        if len(liked) < 1:
+            raise AIError(400, "ai_need_likes")
+        disliked = [r for r in rated if r["stars"] <= 2][:25]
+        key = hashlib.sha256(json.dumps([GEMINI_MODEL, sorted((r["id"], r["stars"], r["note"]) for r in rated),
+                                         sorted(exclude)]).encode()).hexdigest()
+        now = time.time()
+        with self.lock:
+            hit = self.recs.get(key)
+            if hit and not fresh and hit[0] > now:
+                return hit[1]
+        an = self.analyze([r["id"] for r in liked])
+        lines = []
+        for r in liked:
+            a = an.get(str(r["id"])) or {}
+            s = "[id %d] %s (%s), voto %d/5" % (r["id"], r["title"], r["year"] or "?", r["stars"])
+            if a:
+                s += "\n  Nucleo: %s\n  Temi: %s. Atmosfera: %s. Ritmo: %s." % (
+                    a.get("nucleo", ""), ", ".join(a.get("temi", [])), ", ".join(a.get("atmosfera", [])), a.get("ritmo") or "-")
+            if r["note"]:
+                s += "\n  Nota personale: %s" % r["note"]
+            lines.append(s)
+        seen = ["%s (%s)" % (r["title"], r["year"] or "?") for r in rated][:200]
+        prompt = (
+            "Questi sono i film che mi sono piaciuti, con di cosa parlano davvero:\n\n" + "\n\n".join(lines) +
+            ("\n\nFilm che NON mi sono piaciuti (evita film simili a questi): " +
+             "; ".join("%s (%s)" % (r["title"], r["year"] or "?") for r in disliked) if disliked else "") +
+            "\n\nFilm che ho già visto (non proporli): " + "; ".join(seen) +
+            "\n\nProponimi %d film che condividono il NUCLEO di quelli che amo (temi, domande, atmosfera), "
+            "anche con generi e ambientazioni del tutto diversi: per esempio da Solaris possono nascere "
+            "Arrival ma anche Eternal Sunshine of the Spotless Mind. Mescola titoli noti e meno ovvi, epoche "
+            "e paesi diversi, e distribuisci i suggerimenti su più film tra quelli che amo.\n"
+            "Per ciascuno:\n"
+            "- titolo: il titolo originale esatto;\n"
+            "- anno: l'anno di uscita;\n"
+            "- da_id: l'id del film amato da cui nasce il suggerimento;\n"
+            "- motivo: una frase in italiano (max 120 caratteri) sul legame profondo, senza nominare il film "
+            "amato e senza parlare di genere o ambientazione.\n"
+            "Solo film realmente esistenti, nessun film già visto." % count)
+        out = self._generate(prompt, SUGGEST_SCHEMA, 0.8)
+        by_id = dict((r["id"], r) for r in liked)
+        skip = set(exclude) | set(r["id"] for r in rated)
+        sugg = []
+        for s in out.get("suggerimenti") or []:
+            if not isinstance(s, dict) or not clip(s.get("titolo"), 150):
+                continue
+            try:
+                year = int(s.get("anno") or 0)
+            except (TypeError, ValueError):
+                year = 0
+            try:
+                src = int(s.get("da_id") or 0)
+            except (TypeError, ValueError):
+                src = 0
+            sugg.append({"titolo": clip(s.get("titolo"), 150), "anno": year,
+                         "from": by_id.get(src, {}).get("title", ""), "from_id": src if src in by_id else 0,
+                         "motivo": clip(s.get("motivo"), 160)})
+        found = parallel(sugg[:count + 6], self._verify)
+        items, ids = [], set()
+        for s, m in zip(sugg, found):
+            if not m or m["id"] in skip or m["id"] in ids:
+                continue
+            ids.add(m["id"])
+            m.update({"why": s["motivo"], "from": s["from"], "from_id": s["from_id"]})
+            items.append(m)
+        log.info("Gemini: %d film proposti, %d verificati su TMDB", len(sugg), len(items))
+        with self.lock:
+            self.recs[key] = (now + self.REC_TTL, items)
+            while len(self.recs) > 20:
+                self.recs.popitem(last=False)
+        return items
+
+    def _verify(self, s):
+        """Il film proposto esiste? Lo si cerca su TMDB e lo si accetta solo se titolo e
+        anno corrispondono (anno con tolleranza di un anno, per le uscite a cavallo)."""
+        res = self._tmdb_json("/search/movie", [("query", s["titolo"]), ("language", "it-IT")]).get("results") or []
+        want = norm_title(s["titolo"])
+        best, best_score = None, 0
+        for m in res[:10]:
+            if not isinstance(m, dict) or not isinstance(m.get("id"), int):
+                continue
+            titles = {norm_title(m.get("title")), norm_title(m.get("original_title"))}
+            try:
+                y = int(str(m.get("release_date") or "")[:4])
+            except ValueError:
+                y = 0
+            dy = abs(y - s["anno"]) if y and s["anno"] else 9
+            if want in titles:
+                score = 4 if dy == 0 else 3 if dy == 1 else 1 if not s["anno"] else 0
+            elif want and any(t and (want in t or t in want) for t in titles) and dy == 0:
+                score = 2
+            else:
+                score = 0
+            if score > best_score or (score == best_score and score and (m.get("vote_count") or 0) > (best.get("vote_count") or 0)):
+                best, best_score = m, score
+        if not best or best_score < 2:
+            return None
+        return dict((k, best.get(k)) for k in ("id", "title", "release_date", "poster_path", "genre_ids",
+                                                 "vote_average", "vote_count", "popularity"))
+
+
+def int_list(v, n):
+    out = []
+    for x in v if isinstance(v, list) else []:
+        if isinstance(x, int) and not isinstance(x, bool) and 0 < x < 10 ** 10:
+            out.append(x)
+    return out[:n]
+
+
+def rated_list(v):
+    out = []
+    for r in v if isinstance(v, list) else []:
+        if not isinstance(r, dict):
+            continue
+        mid, stars = r.get("id"), r.get("stars")
+        if not (isinstance(mid, int) and not isinstance(mid, bool) and 0 < mid < 10 ** 10):
+            continue
+        if stars not in (1, 2, 3, 4, 5):
+            continue
+        out.append({"id": mid, "stars": stars, "title": clip(r.get("title"), 120),
+                    "year": clip(r.get("year"), 4), "note": clip(r.get("note"), 300)})
+    return out[:300]
+
+
+# --------------------------------------------------------------------------
 # File statici (tenuti in memoria, anche compressi)
 # --------------------------------------------------------------------------
 MIME = {
@@ -781,6 +1194,8 @@ class Handler(BaseHTTPRequestHandler):
                     "auth_required": APP.auth.required, "logged_in": self.authed(),
                     "has_key": bool(APP.config.tmdb_key()) if self.authed() else None,
                     "key_source": APP.config.key_source() if self.authed() else None,
+                    "ai": APP.ai.enabled if self.authed() else None,
+                    "ai_model": (GEMINI_MODEL if APP.ai.enabled else None) if self.authed() else None,
                     "version": VERSION})
             if path.startswith("/api/"):
                 if not self.authed():
@@ -866,6 +1281,23 @@ class Handler(BaseHTTPRequestHandler):
                 except StoreClosed:
                     return self.send_json(503, {"error": "shutting_down"}, {"Retry-After": "10"})
                 return self.send_json(200, {"ok": True, "rev": rev})
+            if path == "/api/ai/analyze":
+                body = self.read_json_body()
+                ids = int_list(body.get("ids"), 40)
+                if body.get("cached_only") is True:
+                    return self.send_json(200, {"analyses": APP.ai.cached(ids)})
+                try:
+                    return self.send_json(200, {"analyses": APP.ai.analyze(ids)})
+                except (AIError, TMDBError) as e:
+                    return self.send_json(e.status, {"error": e.code})
+            if path == "/api/ai/recommend":
+                body = self.read_json_body()
+                try:
+                    items = APP.ai.recommend(rated_list(body.get("rated")), int_list(body.get("exclude"), 5000),
+                                             fresh=body.get("fresh") is True)
+                except (AIError, TMDBError) as e:
+                    return self.send_json(e.status, {"error": e.code})
+                return self.send_json(200, {"items": items, "model": GEMINI_MODEL})
             if path == "/api/config":
                 body = self.read_json_body()
                 if ENV_TMDB_KEY:
@@ -919,6 +1351,7 @@ def main():
     APP.auth = Auth(APP.config.secret)
     APP.tmdb = TMDBProxy(APP.config)
     APP.static = Static(PUBLIC_DIR)
+    APP.ai = Gemini(APP.tmdb)
 
     stop = threading.Event()
 
@@ -947,6 +1380,8 @@ def main():
         log.warning("APP_PASSWORD non impostata: chiunque sulla rete può aprire l'app.")
     if not APP.config.tmdb_key():
         log.warning("Chiave TMDB non ancora configurata: inseriscila dalle Impostazioni dell'app o in .env (TMDB_KEY).")
+    if APP.ai.enabled:
+        log.info("Gemini attivo (%s): consigli per temi e atmosfera.", GEMINI_MODEL)
     try:
         httpd.serve_forever(poll_interval=0.5)
     finally:
