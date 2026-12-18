@@ -134,6 +134,50 @@ class TestModello(BaseGemini):
         self.assertTrue(self.gem.generations[-1]["path"].startswith("/v1beta/models/gemini-3.5-flash:generateContent"))
 
 
+class TestSovraccarico(BaseGemini):
+    """Gemini risponde 503 quando è sovraccarico: col piano gratuito succede spesso."""
+
+    def test_503_passeggero_si_riprova(self):
+        srv = self.start(GEMINI_MODEL="gemini-3.8-flash")
+        n0 = len(self.gem.generations)
+        self.gem.force(503, 503)
+        st, j = srv.json("POST", "/api/ai/analyze", {"ids": [601]})
+        self.assertEqual(st, 200)
+        self.assertEqual(len(self.gem.generations), n0 + 3)
+
+    def test_503_persistente_errore_chiaro(self):
+        srv = self.start(GEMINI_MODEL="gemini-3.8-flash")
+        self.gem.force(503, 503, 503)
+        st, j = srv.json("POST", "/api/ai/analyze", {"ids": [602]})
+        self.assertEqual((st, j["error"]), (503, "ai_overloaded"))
+
+    def test_503_persistente_in_automatico_cambia_modello(self):
+        srv = self.start()
+        self.gem.force(503, 503, 503)
+        st, j = srv.json("POST", "/api/ai/analyze", {"ids": [603]})
+        self.assertEqual(st, 200)
+        paths = [c["path"] for c in self.gem.generations[-4:]]
+        self.assertEqual(paths[:3], ["/v1beta/models/gemini-3.8-flash:generateContent"] * 3)
+        self.assertEqual(paths[3], "/v1beta/models/gemini-3.5-flash:generateContent")
+
+
+class TestConnessioniChiuse(BaseGemini):
+    def test_telefono_che_chiude_la_connessione_non_sporca_il_log(self):
+        import socket
+        import struct
+        import time
+        srv = self.start()
+        for _ in range(3):
+            s = socket.create_connection(("127.0.0.1", srv.port))
+            s.sendall(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n")  # richiesta lasciata a metà
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            s.close()  # chiusura brusca (RST), come un telefono che va in stand-by
+        time.sleep(0.5)
+        st, j = srv.json("GET", "/api/health")
+        self.assertEqual(st, 200)
+        self.assertNotIn("Traceback", srv.log())
+
+
 class TestConsigli(BaseGemini):
     def test_solo_film_verificati_su_tmdb(self):
         srv = self.start()

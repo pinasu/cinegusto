@@ -386,7 +386,8 @@ La pagina viene servita con una **Content-Security-Policy** restrittiva: script 
 - **Nessuna libreria**: una chiamata HTTPS a `generateContent` con `urllib`, come per TMDB. Il Pi 1 non esegue nessun modello, aspetta solo la risposta.
 - **Risposte strutturate**: Gemini deve rispondere con un JSON che rispetta uno schema (`responseSchema`). Il server controlla comunque ogni campo e scarta quelli non validi.
 - **Scelta del modello**: con `GEMINI_MODEL` vuota il server legge l'elenco dei modelli (`GET /models`) e usa il più recente con nome `gemini-<versione>-flash`, preferendolo al `-flash-lite`; scarta anteprime, audio e immagini. Se Google risponde 404 (modello ritirato) sceglie di nuovo e ripete la richiesta una volta. `ai_model` significa: modello indicato non disponibile, oppure nessun Flash disponibile per la chiave.
-- **Una richiesta alla volta**: il piano gratuito ha limiti al minuto e al giorno. Gli errori vengono tradotti in codici chiari: `ai_quota` (429, limite raggiunto), `ai_key` (chiave non valida), `ai_model` (modello non disponibile), `ai_unreachable`, `ai_bad_response`, `ai_off` (chiave non configurata).
+- **Una richiesta alla volta**: il piano gratuito ha limiti al minuto e al giorno. Gli errori vengono tradotti in codici chiari: `ai_quota` (429, limite raggiunto), `ai_key` (chiave non valida), `ai_model` (modello non disponibile), `ai_overloaded` (503, Gemini sovraccarico anche dopo 3 tentativi), `ai_unreachable`, `ai_bad_response`, `ai_off` (chiave non configurata).
+- **Sovraccarico (503)**: col piano gratuito Gemini risponde spesso "sovraccarico" nelle ore di punta. Il server riprova dopo 3 e poi 6 secondi. Con il modello automatico, al terzo errore prova un altro modello Flash disponibile. Se non va ancora, l'app mostra i consigli classici e riprova Gemini da sola dopo 10 minuti.
 - **Cache su disco** delle analisi (`data/ai.json`, al massimo 3000 film, scrittura atomica) e **in memoria** delle proposte (12 ore).
 
 ### Frontend
@@ -553,6 +554,8 @@ Prima di cancellare, `--tutto` salva dati e `.env` in `~/cinegusto-dati-AAAA-MM-
 | "Gemini ha esaurito per ora i messaggi gratuiti" | Hai raggiunto il limite del piano gratuito (al minuto o al giorno): i consigli classici funzionano, riprova più tardi. Le tue quote sono su Google AI Studio |
 | "La chiave Gemini non è valida" | Controlla `GEMINI_KEY` in `/opt/cinegusto/.env` (niente spazi né virgolette) e riavvia |
 | "Il modello Gemini non è disponibile per la tua chiave" | Il modello scritto in `GEMINI_MODEL` è stato ritirato o non è incluso nel tuo piano. Togli la riga `GEMINI_MODEL` da `/opt/cinegusto/.env` e riavvia: il server sceglie da solo un modello disponibile. Nel log c'è il nome del modello rifiutato |
+| "Gemini è sovraccarico in questo momento" | Succede col piano gratuito, nelle ore di punta. L'app riprova da sola dopo 10 minuti, oppure premi ↻ Aggiorna più tardi |
+| "Gemini non è disponibile in questo momento (codice: …)" | Il codice dice cosa è successo; il dettaglio è nel log: `journalctl -u cinegusto -n 100 \| grep -i gemini` |
 | I consigli ✦ ci mettono molto | La prima volta Gemini analizza i film amati e poi propone: può volerci fino a un minuto. Dopo, analisi e proposte restano in cache |
 | Locandine che non compaiono | Le carica il dispositivo direttamente da `image.tmdb.org`: controlla che il dispositivo navighi e che un ad-blocker (anche Pi-hole) non blocchi quel dominio |
 | Pochi consigli o nessuno | Con "Solo sulle mie piattaforme" e poche piattaforme selezionate i risultati si riducono: aggiungine o disattiva il filtro. Più film voti, più i consigli diventano precisi |

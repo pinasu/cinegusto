@@ -470,7 +470,8 @@ async function viewHome(v){
  $('#refresh').onclick=()=>{S.recs=null;aiFresh=true;viewHome(v)};
  try{
   const sig=recSig();
-  if(!S.recs||S.recs.sig!==sig||Date.now()-S.recs.t>864e5){
+  // se Gemini non aveva risposto, si riprova dopo 10 minuti invece di aspettare 24 ore
+  if(!S.recs||S.recs.sig!==sig||Date.now()-S.recs.t>864e5||(SV.ai&&S.recs.aiErr&&S.recs.aiErr!=='ai_need_likes'&&Date.now()-S.recs.t>6e5)){
    // un calcolo alla volta; se nel frattempo cambiano voti o filtri (o si chiede di
    // aggiornare) il risultato non vale più: si ricalcola con le impostazioni nuove
    if(recBusy){recAgain=true;return}
@@ -529,7 +530,7 @@ async function buildRecs(){
 }
 /* ---------- Gemini (facoltativo) ---------- */
 let aiFresh=false,aiWarmT=null;const aiWarmIds=new Set();
-function aiMsg(code){return!code||code==='auth'?'':code==='ai_quota'?'Gemini ha esaurito per ora i messaggi gratuiti (riprova più tardi).':code==='ai_key'?'La chiave Gemini non è valida: controlla GEMINI_KEY nel file .env del Raspberry.':code==='ai_model'?'Il modello Gemini non è disponibile per la tua chiave: togli la riga GEMINI_MODEL dal file .env del Raspberry e riavvia, così viene scelto in automatico.':code==='ai_unreachable'?'Il Raspberry non riesce a raggiungere Gemini.':code==='ai_need_likes'?'':'Gemini non è disponibile in questo momento.'}
+function aiMsg(code){return!code||code==='auth'?'':code==='ai_quota'?'Gemini ha esaurito per ora i messaggi gratuiti (riprova più tardi).':code==='ai_key'?'La chiave Gemini non è valida: controlla GEMINI_KEY nel file .env del Raspberry.':code==='ai_model'?'Il modello Gemini non è disponibile per la tua chiave: togli la riga GEMINI_MODEL dal file .env del Raspberry e riavvia, così viene scelto in automatico.':code==='ai_unreachable'?'Il Raspberry non riesce a raggiungere Gemini.':code==='ai_overloaded'?'Gemini è sovraccarico in questo momento (col piano gratuito capita): riprovo da solo tra qualche minuto.':code==='ai_need_likes'?'':'Gemini non è disponibile in questo momento (codice: '+code+').'}
 async function aiPost(path,body){const r=await post(path,body);const j=await r.json().catch(()=>({}));if(r.status===401){showLogin();throw new Error('auth')}if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j}
 async function aiRecs(fresh){
  const rated=Object.values(S.ratings).filter(r=>isId(r.id)&&[1,2,3,4,5].includes(r.stars)).map(r=>({id:+r.id,title:r.title||'',year:yr(r.date),stars:r.stars,note:r.note||''}));
