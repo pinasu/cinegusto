@@ -66,8 +66,8 @@ class TestAnalisi(BaseGemini):
     def test_analisi_salvate_e_riusate(self):
         srv = self.start()
         st, me = srv.json("GET", "/api/me")
-        self.assertEqual((me["ai"], me["ai_model"]), (True, "gemini-2.5-flash"))
-        n0 = len(self.gem.calls)
+        self.assertEqual((me["ai"], me["ai_model"]), (True, "auto"))  # non ancora scelto
+        n0 = len(self.gem.generations)
         st, j = srv.json("POST", "/api/ai/analyze", {"ids": [201, 202, "x", -3]})
         self.assertEqual(st, 200)
         self.assertEqual(sorted(j["analyses"]), ["201", "202"])
@@ -75,10 +75,10 @@ class TestAnalisi(BaseGemini):
         self.assertIn("memoria", a["temi"])
         self.assertEqual(a["ritmo"], "lento")
         self.assertTrue(a["nucleo"] and a["title"])
-        self.assertEqual(len(self.gem.calls), n0 + 1)  # due film, una sola richiesta
+        self.assertEqual(len(self.gem.generations), n0 + 1)  # due film, una sola richiesta
         # la seconda volta arrivano dalla cache, senza chiamare Gemini
         st, j = srv.json("POST", "/api/ai/analyze", {"ids": [201]})
-        self.assertEqual((st, len(self.gem.calls)), (200, n0 + 1))
+        self.assertEqual((st, len(self.gem.generations)), (200, n0 + 1))
         st, j = srv.json("POST", "/api/ai/analyze", {"ids": [201, 999], "cached_only": True})
         self.assertEqual(sorted(j["analyses"]), ["201"])
         with open(os.path.join(srv.data, "ai.json"), encoding="utf-8") as f:
@@ -95,9 +95,43 @@ class TestAnalisi(BaseGemini):
                              data_dir=srv.data)
         self.addCleanup(srv2.cleanup)
         srv2.login()
-        n0 = len(self.gem.calls)
+        n0 = len(self.gem.generations)
         st, j = srv2.json("POST", "/api/ai/analyze", {"ids": [301]})
-        self.assertEqual((st, "301" in j["analyses"], len(self.gem.calls)), (200, True, n0))
+        self.assertEqual((st, "301" in j["analyses"], len(self.gem.generations)), (200, True, n0))
+
+
+class TestModello(BaseGemini):
+    def test_scelta_automatica_del_flash_stabile_piu_recente(self):
+        srv = self.start()
+        st, j = srv.json("POST", "/api/ai/analyze", {"ids": [501]})
+        self.assertEqual(st, 200)
+        self.assertTrue(self.gem.generations[-1]["path"].startswith("/v1beta/models/gemini-3.8-flash:generateContent"))
+        st, me = srv.json("GET", "/api/me")
+        self.assertEqual(me["ai_model"], "gemini-3.8-flash")
+        self.assertIn("scelto in automatico il modello gemini-3.8-flash", srv.log())
+
+    def test_modello_ritirato_sostituito_da_solo(self):
+        srv = self.start()
+        srv.json("POST", "/api/ai/analyze", {"ids": [502]})
+        self.gem.retire("gemini-3.8-flash")
+        self.addCleanup(self.gem.restore)
+        st, j = srv.json("POST", "/api/ai/analyze", {"ids": [503]})
+        self.assertEqual(st, 200)
+        self.assertTrue(self.gem.generations[-1]["path"].startswith("/v1beta/models/gemini-3.5-flash:generateContent"))
+
+    def test_modello_indicato_ritirato(self):
+        srv = self.start(GEMINI_MODEL="gemini-2.5-flash")
+        st, me = srv.json("GET", "/api/me")
+        self.assertEqual(me["ai_model"], "gemini-2.5-flash")
+        st, j = srv.json("POST", "/api/ai/analyze", {"ids": [504]})
+        self.assertEqual((st, j["error"]), (502, "ai_model"))
+        self.assertIn("Togli GEMINI_MODEL", srv.log())
+
+    def test_modello_indicato_disponibile(self):
+        srv = self.start(GEMINI_MODEL="gemini-3.5-flash")
+        st, j = srv.json("POST", "/api/ai/analyze", {"ids": [505]})
+        self.assertEqual(st, 200)
+        self.assertTrue(self.gem.generations[-1]["path"].startswith("/v1beta/models/gemini-3.5-flash:generateContent"))
 
 
 class TestConsigli(BaseGemini):
@@ -113,7 +147,7 @@ class TestConsigli(BaseGemini):
         self.assertIn(m["from"], ("Solaris", "Arrival", "Stalker"))
         self.assertIn(m["from_id"], (101, 102, 103))
         # nel testo inviato a Gemini: film amati con la loro analisi, la nota, i film da evitare
-        prompt = self.gem.calls[-1]["body"]["contents"][0]["parts"][0]["text"]
+        prompt = self.gem.generations[-1]["body"]["contents"][0]["parts"][0]["text"]
         self.assertIn("Solaris (1972), voto 5/5", prompt)
         self.assertIn("Nota personale: il lutto", prompt)
         self.assertIn("NON mi sono piaciuti", prompt)
@@ -123,14 +157,14 @@ class TestConsigli(BaseGemini):
     def test_consigli_in_cache_finche_i_voti_non_cambiano(self):
         srv = self.start()
         srv.json("POST", "/api/ai/recommend", {"rated": RATED})
-        n0 = len(self.gem.calls)
+        n0 = len(self.gem.generations)
         srv.json("POST", "/api/ai/recommend", {"rated": RATED})
-        self.assertEqual(len(self.gem.calls), n0)
+        self.assertEqual(len(self.gem.generations), n0)
         srv.json("POST", "/api/ai/recommend", {"rated": RATED, "fresh": True})
-        self.assertEqual(len(self.gem.calls), n0 + 1)
+        self.assertEqual(len(self.gem.generations), n0 + 1)
         changed = [dict(r, stars=3) if r["id"] == 102 else r for r in RATED]
         srv.json("POST", "/api/ai/recommend", {"rated": changed})
-        self.assertEqual(len(self.gem.calls), n0 + 2)
+        self.assertEqual(len(self.gem.generations), n0 + 2)
 
     def test_servono_film_amati(self):
         srv = self.start()

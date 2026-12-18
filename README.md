@@ -109,9 +109,9 @@ Con Gemini, CineGusto capisce **di cosa parlano davvero** i film che ami e ti pr
    ```
    GEMINI_KEY=la-tua-chiave
    ```
-3. Riavvia: `sudo systemctl restart cinegusto`. Nel log compare `Gemini attivo (gemini-2.5-flash)` e in Impostazioni → Gemini lo stato "attivo".
+3. Riavvia: `sudo systemctl restart cinegusto`. Nel log compare `Gemini attivo` e, alla prima richiesta, il modello scelto (per esempio `scelto in automatico il modello gemini-3.8-flash`). In Impostazioni → Gemini lo stato è "attivo".
 
-Il modello predefinito è `gemini-2.5-flash`. Per usarne un altro (per esempio uno più recente) imposta `GEMINI_MODEL` nel `.env`.
+**Il modello si sceglie da solo.** Google ritira spesso i modelli: `gemini-2.5-flash`, per esempio, dal dicembre 2026 non è più disponibile per le chiavi nuove. Per questo, se `GEMINI_MODEL` è vuota, il server chiede a Google l'elenco dei modelli che la tua chiave può usare e prende il Flash stabile più recente (escluse le versioni di anteprima e quelle per audio o immagini). Rifà la scelta ogni 24 ore e subito se il modello in uso viene ritirato. Imposta `GEMINI_MODEL` solo se vuoi un modello preciso.
 
 > **Privacy**: con il piano gratuito Google può usare i testi inviati per migliorare i suoi servizi. CineGusto invia solo titoli, anni, trame e parole chiave dei film, i tuoi voti e le note che scrivi nei film con 4 o 5 stelle: niente password, chiavi o altri dati personali.
 
@@ -385,7 +385,8 @@ La pagina viene servita con una **Content-Security-Policy** restrittiva: script 
 - **Stesso schema di TMDB**: il browser chiama solo il Raspberry (`/api/ai/…`), ed è il server a parlare con Gemini. La chiave sta nell'intestazione `x-goog-api-key` della richiesta, mai nell'indirizzo, quindi non finisce nei log, e non arriva mai ai dispositivi.
 - **Nessuna libreria**: una chiamata HTTPS a `generateContent` con `urllib`, come per TMDB. Il Pi 1 non esegue nessun modello, aspetta solo la risposta.
 - **Risposte strutturate**: Gemini deve rispondere con un JSON che rispetta uno schema (`responseSchema`). Il server controlla comunque ogni campo e scarta quelli non validi.
-- **Una richiesta alla volta**: il piano gratuito ha limiti al minuto e al giorno. Gli errori vengono tradotti in codici chiari: `ai_quota` (429, limite raggiunto), `ai_key` (chiave non valida), `ai_model` (modello inesistente), `ai_unreachable`, `ai_bad_response`, `ai_off` (chiave non configurata).
+- **Scelta del modello**: con `GEMINI_MODEL` vuota il server legge l'elenco dei modelli (`GET /models`) e usa il più recente con nome `gemini-<versione>-flash`, preferendolo al `-flash-lite`; scarta anteprime, audio e immagini. Se Google risponde 404 (modello ritirato) sceglie di nuovo e ripete la richiesta una volta. `ai_model` significa: modello indicato non disponibile, oppure nessun Flash disponibile per la chiave.
+- **Una richiesta alla volta**: il piano gratuito ha limiti al minuto e al giorno. Gli errori vengono tradotti in codici chiari: `ai_quota` (429, limite raggiunto), `ai_key` (chiave non valida), `ai_model` (modello non disponibile), `ai_unreachable`, `ai_bad_response`, `ai_off` (chiave non configurata).
 - **Cache su disco** delle analisi (`data/ai.json`, al massimo 3000 film, scrittura atomica) e **in memoria** delle proposte (12 ore).
 
 ### Frontend
@@ -415,7 +416,7 @@ Tutte le risposte sono in JSON. Le chiamate POST richiedono `Content-Type: appli
 | Metodo | Percorso | Accesso | Descrizione |
 |---|---|---|---|
 | GET | `/api/health` | libero | `{"ok":true,"version":"1.0.0"}`, usato dall'healthcheck |
-| GET | `/api/me` | libero | se serve la password, se sei collegato, se la chiave è configurata (`key_source`: `env`/`file`), se Gemini è attivo (`ai`, `ai_model`) |
+| GET | `/api/me` | libero | se serve la password, se sei collegato, se la chiave è configurata (`key_source`: `env`/`file`), se Gemini è attivo (`ai`) e con quale modello (`ai_model`, `auto` finché non è stato scelto) |
 | POST | `/api/login` | libero | `{"password":"…"}` → imposta il cookie. Errori: 401 password errata, 429 troppi tentativi |
 | POST | `/api/logout` | libero | cancella il cookie |
 | GET | `/api/state` | sessione | tutto lo stato: `rev`, `ratings`, `watch`, `dismissed`, `settings` (compresso con gzip se il browser lo accetta) |
@@ -455,7 +456,7 @@ sudo systemctl restart cinegusto
 | `DATA_DIR`, `PUBLIC_DIR` | impostati dal servizio | Cartella dati e cartella dei file dell'app |
 | `TMDB_API_BASE` | `https://api.themoviedb.org/3` | Indirizzo dell'API (serve solo per i test) |
 | `GEMINI_KEY` | *(vuota)* | Chiave di Google AI Studio. Vuota = Gemini spento, l'app funziona come prima (§3) |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Modello Gemini da usare |
+| `GEMINI_MODEL` | *(vuota: automatico)* | Modello Gemini da usare. Vuota = il Flash stabile più recente disponibile per la chiave, scelto dal server |
 | `GEMINI_API_BASE` | `https://generativelanguage.googleapis.com/v1beta` | Indirizzo dell'API Gemini (serve solo per i test) |
 
 Cambiando password, tutti i dispositivi dovranno rifare l'accesso.
@@ -551,7 +552,7 @@ Prima di cancellare, `--tutto` salva dati e `.env` in `~/cinegusto-dati-AAAA-MM-
 | "Troppi tentativi" | Aspetta il tempo indicato: il blocco riguarda solo l'IP che ha sbagliato |
 | "Gemini ha esaurito per ora i messaggi gratuiti" | Hai raggiunto il limite del piano gratuito (al minuto o al giorno): i consigli classici funzionano, riprova più tardi. Le tue quote sono su Google AI Studio |
 | "La chiave Gemini non è valida" | Controlla `GEMINI_KEY` in `/opt/cinegusto/.env` (niente spazi né virgolette) e riavvia |
-| "Il modello Gemini indicato in GEMINI_MODEL non esiste" | Togli la riga `GEMINI_MODEL` per tornare a quello predefinito, oppure scrivi il nome esatto di un modello elencato su Google AI Studio |
+| "Il modello Gemini non è disponibile per la tua chiave" | Il modello scritto in `GEMINI_MODEL` è stato ritirato o non è incluso nel tuo piano. Togli la riga `GEMINI_MODEL` da `/opt/cinegusto/.env` e riavvia: il server sceglie da solo un modello disponibile. Nel log c'è il nome del modello rifiutato |
 | I consigli ✦ ci mettono molto | La prima volta Gemini analizza i film amati e poi propone: può volerci fino a un minuto. Dopo, analisi e proposte restano in cache |
 | Locandine che non compaiono | Le carica il dispositivo direttamente da `image.tmdb.org`: controlla che il dispositivo navighi e che un ad-blocker (anche Pi-hole) non blocchi quel dominio |
 | Pochi consigli o nessuno | Con "Solo sulle mie piattaforme" e poche piattaforme selezionate i risultati si riducono: aggiungine o disattiva il filtro. Più film voti, più i consigli diventano precisi |

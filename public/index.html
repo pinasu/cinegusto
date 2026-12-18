@@ -529,7 +529,7 @@ async function buildRecs(){
 }
 /* ---------- Gemini (facoltativo) ---------- */
 let aiFresh=false,aiWarmT=null;const aiWarmIds=new Set();
-function aiMsg(code){return!code||code==='auth'?'':code==='ai_quota'?'Gemini ha esaurito per ora i messaggi gratuiti (riprova più tardi).':code==='ai_key'?'La chiave Gemini non è valida: controlla GEMINI_KEY nel file .env del Raspberry.':code==='ai_model'?'Il modello Gemini indicato in GEMINI_MODEL non esiste.':code==='ai_unreachable'?'Il Raspberry non riesce a raggiungere Gemini.':code==='ai_need_likes'?'':'Gemini non è disponibile in questo momento.'}
+function aiMsg(code){return!code||code==='auth'?'':code==='ai_quota'?'Gemini ha esaurito per ora i messaggi gratuiti (riprova più tardi).':code==='ai_key'?'La chiave Gemini non è valida: controlla GEMINI_KEY nel file .env del Raspberry.':code==='ai_model'?'Il modello Gemini non è disponibile per la tua chiave: togli la riga GEMINI_MODEL dal file .env del Raspberry e riavvia, così viene scelto in automatico.':code==='ai_unreachable'?'Il Raspberry non riesce a raggiungere Gemini.':code==='ai_need_likes'?'':'Gemini non è disponibile in questo momento.'}
 async function aiPost(path,body){const r=await post(path,body);const j=await r.json().catch(()=>({}));if(r.status===401){showLogin();throw new Error('auth')}if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j}
 async function aiRecs(fresh){
  const rated=Object.values(S.ratings).filter(r=>isId(r.id)&&[1,2,3,4,5].includes(r.stars)).map(r=>({id:+r.id,title:r.title||'',year:yr(r.date),stars:r.stars,note:r.note||''}));
@@ -751,7 +751,7 @@ async function viewSettings(v){
   <div id="pOut">${SV.hasKey?loading('Carico le piattaforme…'):'<p class="sub">Inserisci prima la chiave TMDB.</p>'}</div>
  </section>
  <section class="panel" style="margin-top:16px"><h2 style="margin-top:0">4 · Gemini <span class="aitag">facoltativo</span></h2>
-  ${SV.ai?`<p class="okc">Gemini attivo (${esc(SV.aiModel)}).</p><p class="sub">I consigli con ✦ nascono dai temi e dall'atmosfera dei film che ami, non solo da generi e parole chiave. Ogni titolo proposto viene verificato su TMDB. La chiave è nel file .env del Raspberry e non arriva mai ai dispositivi.</p>`:
+  ${SV.ai?`<p class="okc">Gemini attivo (${SV.aiModel==='auto'?'modello scelto in automatico':esc(SV.aiModel)}).</p><p class="sub">I consigli con ✦ nascono dai temi e dall'atmosfera dei film che ami, non solo da generi e parole chiave. Ogni titolo proposto viene verificato su TMDB. La chiave è nel file .env del Raspberry e non arriva mai ai dispositivi.</p>`:
   `<p class="sub">Con una chiave gratuita di Gemini, CineGusto capisce di cosa parlano davvero i film che ami (Solaris: lutto e memoria, non solo spazio) e ti propone film affini anche di generi diversi.</p><ol class="steps"><li>Crea una chiave su <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.</li><li>Sul Raspberry aggiungila al file .env: <code>GEMINI_KEY=…</code></li><li>Riavvia: <code>sudo systemctl restart cinegusto</code></li></ol>`}
  </section>`;
  const sk=$('#savekey');
