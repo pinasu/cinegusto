@@ -23,7 +23,8 @@ async function startGemini() {
     try { await fetch(`http://127.0.0.1:${port}/x`); break; } catch (e) { await sleep(50); }
   }
   return { base: `http://127.0.0.1:${port}/v1beta`, port, stop: () => proc.kill('SIGTERM'),
-    force: (...st) => fetch(`http://127.0.0.1:${port}/__control/force?statuses=${st.join(',')}`) };
+    force: (...st) => fetch(`http://127.0.0.1:${port}/__control/force?statuses=${st.join(',')}`),
+    delay: (ms) => fetch(`http://127.0.0.1:${port}/__control/delay?ms=${ms}`) };
 }
 
 async function seed(s, ids) {
@@ -57,6 +58,20 @@ describe('Gemini', { skip }, () => {
       await p.click('#aiAsk');
       await p.waitFor("/memoria e perdita/.test(document.getElementById('aiBox').textContent)", 10000, 'analisi del film');
     } finally { await p.close(); await s.stop(); }
+  });
+
+  test('Gemini lento: i consigli classici compaiono subito, quelli ✦ si aggiungono dopo', async () => {
+    const s = await startStack({ env: { GEMINI_KEY: FAKE_GEMINI_KEY, GEMINI_API_BASE: gem.base } });
+    await seed(s, [801, 802, 803]);
+    await gem.delay(4000);
+    const p = await openApp(browser, s, '#per-te');
+    try {
+      await p.waitFor("document.querySelectorAll('#recOut .card').length>0", 3500, 'consigli classici prima di Gemini');
+      assert.equal(await p.eval("document.querySelectorAll('#recOut .why.ai').length"), 0);
+      assert.match(await p.eval("document.getElementById('aiNote').textContent"), /Gemini sta cercando/);
+      await p.waitFor("document.querySelectorAll('#recOut .why.ai').length>=3", 30000, 'consigli di Gemini aggiunti');
+      assert.equal(await p.eval("document.getElementById('aiNote').hidden"), true);
+    } finally { await p.close(); await s.stop(); await gem.delay(0); }
   });
 
   test('Gemini non disponibile: consigli classici e un avviso, nessun errore', async () => {

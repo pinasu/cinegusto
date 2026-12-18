@@ -210,6 +210,26 @@ class TestConsigli(BaseGemini):
         srv.json("POST", "/api/ai/recommend", {"rated": changed})
         self.assertEqual(len(self.gem.generations), n0 + 2)
 
+    def test_prima_volta_al_massimo_10_analisi_prima_dei_consigli(self):
+        import re
+        import time
+        srv = self.start()
+        many = [{"id": 900 + i, "title": "Amato %d" % i, "year": "2000", "stars": 5, "note": ""} for i in range(13)]
+        n0 = len(self.gem.generations)
+        st, j = srv.json("POST", "/api/ai/recommend", {"rated": many})
+        self.assertEqual(st, 200)
+        gens = self.gem.generations[n0:]
+        first = gens[0]["body"]["contents"][0]["parts"][0]["text"]
+        self.assertEqual(len(re.findall(r"\[id (\d+)\]", first)), 10)  # una sola analisi prima dei consigli
+        self.assertIn("suggerimenti", gens[1]["body"]["generationConfig"]["responseSchema"]["properties"])
+        # gli altri 3 film vengono analizzati dopo, in sottofondo
+        for _ in range(50):
+            st, c = srv.json("POST", "/api/ai/analyze", {"ids": [r["id"] for r in many], "cached_only": True})
+            if len(c["analyses"]) == 13:
+                break
+            time.sleep(0.1)
+        self.assertEqual(len(c["analyses"]), 13)
+
     def test_servono_film_amati(self):
         srv = self.start()
         st, j = srv.json("POST", "/api/ai/recommend", {"rated": [dict(RATED[3])]})

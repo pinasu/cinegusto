@@ -15,6 +15,7 @@ codici di risposta (per esempio 429).
 GET /v1beta/models elenca i modelli disponibili (MODELS); un modello che non è in
 elenco, come gemini-2.5-flash ritirato nel dicembre 2026, riceve 404.
 /__control/retire?model=... toglie un modello dall'elenco.
+/__control/delay?ms=... rallenta le risposte di generazione (Gemini che "pensa").
 """
 import json
 import os
@@ -54,6 +55,9 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/__control/force":
             self.server.force.extend(int(x) for x in q.get("statuses", "").split(",") if x)
             return self._send(200, {"ok": True})
+        if u.path == "/__control/delay":
+            self.server.delay = int(q.get("ms", "0")) / 1000.0
+            return self._send(200, {"ok": True})
         if u.path == "/__control/retire":
             with self.server.lock:
                 self.server.models = [m for m in self.server.models if m[0] != q.get("model")]
@@ -74,6 +78,9 @@ class Handler(BaseHTTPRequestHandler):
         with st.lock:
             st.calls.append({"path": self.path, "key_in_url": "key=" in self.path, "body": req})
             forced = st.force.pop(0) if st.force else None
+        if getattr(st, "delay", 0):
+            import time
+            time.sleep(st.delay)
         if forced:
             return self._send(forced, {"error": {"code": forced, "status": "RESOURCE_EXHAUSTED" if forced == 429 else "ERR"}})
         if self.headers.get("x-goog-api-key") != FAKE_GEMINI_KEY:

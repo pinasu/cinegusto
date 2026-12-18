@@ -465,18 +465,21 @@ async function viewHome(v){
  if(L.length<3){return onboarding(v,L.length)}
  v.innerHTML=`<div class="hero"><div><h1>Scelti per te</h1><p class="sub">Basati sui ${L.length} film che ti sono piaciuti${S.settings.onlyMine&&S.settings.providers.length?', solo sulle tue piattaforme':''}. La percentuale indica quanto il film somiglia ai tuoi gusti.${SV.ai?' I consigli con ✦ vengono da Gemini: film che condividono temi e atmosfera di quelli che ami.':''}</p></div>
  <div class="row"><label class="toggle"><input type="checkbox" id="onlyMine" ${S.settings.onlyMine?'checked':''}>Solo sulle mie piattaforme</label><button class="btn" id="refresh">↻ Aggiorna</button></div></div>
- <p class="ainote" id="aiNote" hidden></p><div class="chips" id="recG" style="margin-bottom:18px"></div><div id="recOut">${loading(SV.ai?'Analizzo i tuoi gusti con Gemini: può volerci fino a un minuto…':'Analizzo i tuoi gusti e cerco film…')}</div>`;
+ <p class="ainote" id="aiNote" hidden></p><div class="chips" id="recG" style="margin-bottom:18px"></div><div id="recOut">${loading('Analizzo i tuoi gusti e cerco film…')}</div>`;
  $('#onlyMine').onchange=e=>{S.settings.onlyMine=e.target.checked;S.recs=null;save();viewHome(v)};
  $('#refresh').onclick=()=>{S.recs=null;aiFresh=true;viewHome(v)};
  try{
   const sig=recSig();
   // se Gemini non aveva risposto, si riprova dopo 10 minuti invece di aspettare 24 ore
-  if(!S.recs||S.recs.sig!==sig||Date.now()-S.recs.t>864e5||(SV.ai&&S.recs.aiErr&&S.recs.aiErr!=='ai_need_likes'&&Date.now()-S.recs.t>6e5)){
+  if(!S.recs||S.recs.sig!==sig||S.recs.aiPending||Date.now()-S.recs.t>864e5||(SV.ai&&S.recs.aiErr&&S.recs.aiErr!=='ai_need_likes'&&Date.now()-S.recs.t>6e5)){
    // un calcolo alla volta; se nel frattempo cambiano voti o filtri (o si chiede di
    // aggiornare) il risultato non vale più: si ricalcola con le impostazioni nuove
-   if(recBusy){recAgain=true;return}
+   if(recBusy){
+    // si torna su Per te mentre Gemini lavora: si mostrano i consigli classici già pronti
+    if(S.recs&&S.recs.sig===sig&&S.recs.aiPending){drawRecs();return}
+    recAgain=true;return}
    recBusy=true;recAgain=false;let res;
-   try{res=await buildRecs()}finally{recBusy=false}
+   try{res=await buildRecs(r=>{if(recSig()!==sig)return;S.recs={sig,t:Date.now(),list:r.list,aiPending:true};if(cur==='per-te')drawRecs()})}finally{recBusy=false}
    if(recAgain||recSig()!==sig){recAgain=false;if(cur==='per-te')viewHome($('#view'));return}
    S.recs={sig,t:Date.now(),list:res.list,aiErr:res.aiErr};save();
   }
@@ -485,7 +488,7 @@ async function viewHome(v){
 }
 function drawRecs(){
  const out=$('#recOut');if(!out)return;
- const an=$('#aiNote');if(an){const m=aiMsg(S.recs.aiErr);an.hidden=!m;an.textContent=m?m+' Intanto ti mostro i consigli classici.':''}
+ const an=$('#aiNote');if(an){const m=S.recs.aiPending?'✦ Gemini sta cercando film affini ai tuoi gusti: li aggiungo qui appena arrivano.':aiMsg(S.recs.aiErr);an.hidden=!m;an.textContent=S.recs.aiPending||!m?m:m+' Intanto ti mostro i consigli classici.'}
  const list=S.recs.list.filter(x=>!S.ratings[x.id]&&!S.dismissed[x.id]);
  list.forEach(x=>{if(!META[x.id])META[x.id]=x});
  const gc={};list.forEach(x=>(x.g||[]).forEach(g=>gc[g]=(gc[g]||0)+1));
@@ -495,9 +498,10 @@ function drawRecs(){
   `<div class="empty"><b>Nessun consiglio per ora</b>${S.settings.onlyMine?'Prova a togliere “Solo sulle mie piattaforme” o ad aggiungerne altre nelle Impostazioni.':'Valuta qualche altro film per darmi più indizi.'}</div>`;
  fillProviders(out);
 }
-async function buildRecs(){
+async function buildRecs(onFirst){
  const rated=Object.values(S.ratings);
- // Gemini lavora in parallelo al calcolo classico; se non risponde restano i consigli classici
+ // Gemini lavora in parallelo al calcolo classico: i consigli classici si mostrano subito
+ // (onFirst) e quelli di Gemini si aggiungono quando arrivano; se non risponde restano i classici
  const aiP=SV.ai?aiRecs(aiFresh).then(items=>({items}),e=>({err:e.message})):null;aiFresh=false;
  await pool(rated.filter(r=>!r.d),5,async r=>{const d=await details(r.id);r.d=compact(d);r.g=r.d.g});
  save();
@@ -512,8 +516,7 @@ async function buildRecs(){
  await pool(disc,4,async q=>{const{_why,...p}=q;
   const r=await api('/discover/movie',{...p,sort_by:'popularity.desc','vote_count.gte':150,watch_region:S.settings.region,with_watch_providers:use?prov:'',with_watch_monetization_types:use?'flatrate|free|ads':''});
   r.results.slice(0,20).forEach((m,i)=>{add(slim(m),.35*(1-i/25),null);const c=C.get(m.id);if(c){if(use)c.avail=true;if(!c.why.length)c.alt=_why}})});
- let aiErr='';
- if(aiP){const a=await aiP;if(a.err)aiErr=a.err;else{remember(a.items);a.items.forEach((m,i)=>{add(slim(m),2.4*(1-i/40),null);const c=C.get(m.id);if(c)c.ai={why:m.why,from:m.from}})}}
+ const finish=async()=>{
  let arr=[...C.values()].map(c=>{c.score=c.seed+affinity(c.m,P);return c}).sort((a,b)=>b.score-a.score);
  if(use){
   const res=[];const cand=arr.slice(0,90);
@@ -526,7 +529,15 @@ async function buildRecs(){
  const list=arr.map(c=>{const w=c.why.sort((a,b)=>b[0]-a[0]).map(x=>x[1]).filter((x,i,a)=>a.indexOf(x)===i).slice(0,2);
   if(c.ai)return{...c.m,score:c.score,avail:use?true:false,ai:true,why:(c.ai.from?'Come '+c.ai.from+': ':'')+c.ai.why};
   return{...c.m,score:c.score,avail:use?true:false,why:w.length?('Perché ti è piaciuto '+w.join(' e ')):(c.alt||'In linea con i tuoi generi preferiti')}});
- return{list,aiErr};
+ return list;
+ };
+ if(!aiP)return{list:await finish(),aiErr:''};
+ // se Gemini ha già risposto (consigli in cache sul Raspberry) non serve il passaggio intermedio
+ const quick=await Promise.race([aiP,new Promise(r=>setTimeout(()=>r(null),300))]);
+ if(!quick&&onFirst)onFirst({list:await finish()});
+ const a=await aiP;let aiErr='';
+ if(a.err)aiErr=a.err;else{remember(a.items);a.items.forEach((m,i)=>{add(slim(m),2.4*(1-i/40),null);const c=C.get(m.id);if(c)c.ai={why:m.why,from:m.from}})}
+ return{list:await finish(),aiErr};
 }
 /* ---------- Gemini (facoltativo) ---------- */
 let aiFresh=false,aiWarmT=null;const aiWarmIds=new Set();

@@ -677,6 +677,7 @@ class Gemini:
 
     MAX_FILMS = 3000
     BATCH = 10
+    FIRST_ANALYSES = 10
     REC_TTL = 12 * 3600
 
     def __init__(self, tmdb):
@@ -947,6 +948,12 @@ class Gemini:
                 have.update(new)
         return have
 
+    def _analyze_quietly(self, ids):
+        try:
+            self.analyze(ids)
+        except Exception as e:
+            log.info("Gemini: analisi in sottofondo rimandata (%s)", getattr(e, "code", type(e).__name__))
+
     def _save(self, new):
         with self.lock:
             self.films.update(new)
@@ -974,7 +981,12 @@ class Gemini:
             hit = self.recs.get(key)
             if hit and not fresh and hit[0] > now:
                 return hit[1]
-        an = self.analyze([r["id"] for r in liked])
+        # Per non far aspettare: prima dei consigli si analizzano al massimo FIRST_ANALYSES film
+        # (i più amati); gli altri si analizzano dopo, in sottofondo, per le volte successive.
+        cached = self.cached([r["id"] for r in liked])
+        missing = [r["id"] for r in liked if str(r["id"]) not in cached]
+        an = self.analyze([r["id"] for r in liked if str(r["id"]) in cached] + missing[:self.FIRST_ANALYSES])
+        later = missing[self.FIRST_ANALYSES:]
         lines = []
         for r in liked:
             a = an.get(str(r["id"])) or {}
@@ -1029,6 +1041,8 @@ class Gemini:
             m.update({"why": s["motivo"], "from": s["from"], "from_id": s["from_id"]})
             items.append(m)
         log.info("Gemini: %d film proposti, %d verificati su TMDB", len(sugg), len(items))
+        if later:
+            threading.Thread(target=self._analyze_quietly, args=(later,), daemon=True).start()
         with self.lock:
             self.recs[key] = (now + self.REC_TTL, items)
             while len(self.recs) > 20:
