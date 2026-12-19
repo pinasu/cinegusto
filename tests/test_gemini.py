@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import sys
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -14,6 +15,27 @@ from helpers import FakeTMDB, ServerProcess, load_server  # noqa: E402
 from fake_gemini import FAKE_GEMINI_KEY, SUGGESTED, FakeGemini  # noqa: E402
 
 logging.getLogger("cinegusto").setLevel(logging.CRITICAL)
+
+def rating(r):
+    return {"id": r["id"], "title": r["title"], "date": r["year"] + "-01-01", "stars": r["stars"], "note": r["note"],
+            "poster": "", "g": [18], "at": 1}
+
+
+def seed(srv, rated, extra=()):
+    ops = [{"c": "ratings", "k": str(r["id"]), "v": rating(r)} for r in rated] + list(extra)
+    st, j = srv.json("POST", "/api/ops", {"ops": ops})
+    assert st == 200, j
+
+
+def wait_recs(srv, cond, timeout=20):
+    end = time.time() + timeout
+    while time.time() < end:
+        st, j = srv.json("GET", "/api/recs")
+        if st == 200 and cond(j):
+            return j
+        time.sleep(0.2)
+    raise AssertionError("consigli non pronti: %r" % (j,))
+
 
 RATED = [{"id": 101, "title": "Solaris", "year": "1972", "stars": 5, "note": "il lutto"},
          {"id": 102, "title": "Arrival", "year": "2016", "stars": 4, "note": ""},
@@ -50,13 +72,15 @@ class TestGeminiSpento(BaseGemini):
         self.assertEqual((st, me["ai"], me["ai_model"]), (200, False, None))
         st, j = srv.json("POST", "/api/ai/analyze", {"ids": [101]})
         self.assertEqual((st, j["error"]), (409, "ai_off"))
-        st, j = srv.json("POST", "/api/ai/recommend", {"rated": RATED})
-        self.assertEqual((st, j["error"]), (409, "ai_off"))
+        # senza chiave "Per te" non propone film
+        seed(srv, RATED)
+        st, j = srv.json("GET", "/api/recs")
+        self.assertEqual((st, j["enabled"], j["items"]), (200, False, []))
 
     def test_serve_l_accesso(self):
         srv = self.start()
         srv.cookie = None
-        st, j = srv.json("POST", "/api/ai/recommend", {"rated": RATED})
+        st, j = srv.json("GET", "/api/recs")
         self.assertEqual((st, j["error"]), (401, "auth"))
         st, me = srv.json("GET", "/api/me")
         self.assertIsNone(me["ai"])
@@ -178,52 +202,176 @@ class TestConnessioniChiuse(BaseGemini):
         self.assertNotIn("Traceback", srv.log())
 
 
-class TestConsigli(BaseGemini):
-    def test_solo_film_verificati_su_tmdb(self):
+class TestConsigliNotturni(BaseGemini):
+    """I consigli di "Per te" li prepara il server con Gemini e li salva in data/recs.json."""
+
+    def start(self, key=FAKE_GEMINI_KEY, **env):
+        env.setdefault("RECS_CHECK_SECONDS", "1")
+        return BaseGemini.start(self, key=key, **env)
+
+    def test_primo_lotto_appena_ci_sono_tre_film_amati(self):
         srv = self.start()
-        st, j = srv.json("POST", "/api/ai/recommend", {"rated": RATED, "exclude": [SUGGESTED[1]]})
-        self.assertEqual(st, 200)
+        st, j = srv.json("GET", "/api/recs")
+        self.assertEqual((j["enabled"], j["items"], j["last_ok"]), (True, [], 0))
+        seed(srv, RATED, [{"c": "dismissed", "k": str(SUGGESTED[1]), "v": 1}])
+        j = wait_recs(srv, lambda j: j["last_ok"] and j["state"] == "ok")
         ids = [m["id"] for m in j["items"]]
-        # il titolo inventato è scartato, quello escluso (già in lista o scartato) non torna
-        self.assertEqual(ids, [i for i in SUGGESTED if i != SUGGESTED[1]])
+        # solo film verificati su TMDB (quello inventato è scartato), niente film scartati
+        self.assertEqual(sorted(ids), sorted(i for i in SUGGESTED if i != SUGGESTED[1]))
         m = j["items"][0]
-        self.assertTrue(m["why"] and m["title"].startswith("Film %d" % m["id"]))
-        self.assertIn(m["from"], ("Solaris", "Arrival", "Stalker"))
-        self.assertIn(m["from_id"], (101, 102, 103))
-        # nel testo inviato a Gemini: film amati con la loro analisi, la nota, i film da evitare
+        self.assertTrue(m["why"] and m["from"] in ("Solaris", "Arrival", "Stalker"))
+        self.assertEqual(m["region"], "IT")
+        self.assertIsInstance(m["prov"], list)
+        self.assertEqual((j["new_liked"], j["liked"], j["hour"], j["days"]), (0, 3, 3, 2))
+        # nel testo inviato a Gemini: film amati con analisi e nota, film da evitare
         prompt = self.gem.generations[-1]["body"]["contents"][0]["parts"][0]["text"]
         self.assertIn("Solaris (1972), voto 5/5", prompt)
         self.assertIn("Nota personale: il lutto", prompt)
-        self.assertIn("NON mi sono piaciuti", prompt)
         self.assertIn("Brutto (2001)", prompt)
-        self.assertNotIn("[id 104]", prompt)
-
-    def test_consigli_in_cache_finche_i_voti_non_cambiano(self):
-        srv = self.start()
-        srv.json("POST", "/api/ai/recommend", {"rated": RATED})
+        self.assertIn("Proponimi 40 film", prompt)
+        # un film votato o messo in "Da vedere" non è più un consiglio
+        srv.json("POST", "/api/ops", {"ops": [{"c": "watch", "k": str(ids[0]), "v": {"id": ids[0], "title": "x", "at": 1}}]})
+        st, j = srv.json("GET", "/api/recs")
+        self.assertNotIn(ids[0], [m["id"] for m in j["items"]])
+        # salvati su disco: dopo un riavvio ci sono ancora, e il primo lotto non si rifà
+        srv.stop()
+        srv2 = ServerProcess(self.tmdb, env={"GEMINI_KEY": FAKE_GEMINI_KEY, "GEMINI_API_BASE": self.gem.base_url,
+                                             "RECS_CHECK_SECONDS": "1"}, data_dir=srv.data)
+        self.addCleanup(srv2.cleanup)
+        srv2.login()
         n0 = len(self.gem.generations)
-        srv.json("POST", "/api/ai/recommend", {"rated": RATED})
+        time.sleep(2.5)
+        st, j2 = srv2.json("GET", "/api/recs")
+        self.assertEqual(len(j2["items"]), len(ids) - 1)
         self.assertEqual(len(self.gem.generations), n0)
-        srv.json("POST", "/api/ai/recommend", {"rated": RATED, "fresh": True})
-        self.assertEqual(len(self.gem.generations), n0 + 1)
-        changed = [dict(r, stars=3) if r["id"] == 102 else r for r in RATED]
-        srv.json("POST", "/api/ai/recommend", {"rated": changed})
-        self.assertEqual(len(self.gem.generations), n0 + 2)
 
-    def test_servono_film_amati(self):
+    def test_con_meno_di_tre_film_amati_niente(self):
         srv = self.start()
-        st, j = srv.json("POST", "/api/ai/recommend", {"rated": [dict(RATED[3])]})
-        self.assertEqual((st, j["error"]), (400, "ai_need_likes"))
+        seed(srv, RATED[:2])
+        time.sleep(2.5)
+        st, j = srv.json("GET", "/api/recs")
+        self.assertEqual((j["items"], j["last_ok"], j["state"]), ([], 0, ""))
 
-    def test_errori_tradotti(self):
+    def test_primo_lotto_fallito_riprova_poi_errore_chiaro(self):
         srv = self.start()
         self.gem.force(429)
-        st, j = srv.json("POST", "/api/ai/recommend", {"rated": RATED, "fresh": True})
-        self.assertEqual((st, j["error"]), (429, "ai_quota"))
-        srv2 = self.start(key="chiave-sbagliata")
-        st, j = srv2.json("POST", "/api/ai/analyze", {"ids": [401]})
-        self.assertEqual((st, j["error"]), (502, "ai_key"))
-        self.assertNotIn("chiave-sbagliata", srv2.log())
+        seed(srv, RATED)
+        j = wait_recs(srv, lambda j: j["state"] == "error")
+        self.assertEqual((j["error"], j["items"]), ("ai_quota", []))
+
+
+class FakeStore(object):
+    def __init__(self, ratings=None, watch=None, dismissed=None):
+        self.st = {"rev": 1, "ratings": ratings or {}, "watch": watch or {}, "dismissed": dismissed or {},
+                   "settings": {"region": "IT"}}
+
+    def dump(self):
+        return json.dumps(self.st).encode("utf-8")
+
+
+class FakeAI(object):
+    enabled = True
+
+    def __init__(self, items=None, error=None, delay=0):
+        self.items, self.error, self.delay, self.calls = items or [], error, delay, []
+
+    def recommend(self, rated, exclude, fresh=False, count=24, proposed=None):
+        self.calls.append({"exclude": exclude, "proposed": proposed, "count": count})
+        time.sleep(self.delay)
+        if self.error:
+            raise self.error
+        return [dict(m) for m in self.items]
+
+    def _tmdb_json(self, path, query):
+        return {"results": {"IT": {"flatrate": [{"provider_id": 8}], "rent": [{"provider_id": 2}]}}}
+
+
+def liked_ratings(ids, stars=5):
+    return dict((str(i), {"id": i, "title": "Film %d" % i, "date": "2000-01-01", "stars": stars, "note": ""}) for i in ids)
+
+
+class TestQuandoAggiornare(unittest.TestCase):
+    """recs_due: la regola "di notte, ogni due giorni, solo con film nuovi, entro un'ora"."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_server(TZ="Europe/Rome")
+
+    def at(self, day, hour, minute=0):
+        return time.mktime((2026, 12, day, hour, minute, 0, 0, 0, -1))
+
+    def test_regole(self):
+        due, H = self.mod.recs_due, 3600
+        L3 = [1, 2, 3]
+        self.assertIsNone(due(self.at(10, 15), [1, 2], {}, False), "meno di 3 film amati")
+        self.assertEqual(due(self.at(10, 15), L3, {}, False)[0], "first", "primo lotto subito")
+        tried = {"first_tried": True, "window_start": self.at(10, 15), "window_until": self.at(10, 16), "state": "error",
+                 "attempt": self.at(10, 15, 50)}
+        self.assertIsNone(due(self.at(10, 17), L3, tried, False), "primo lotto fallito: si aspetta la notte")
+        self.assertEqual(due(self.at(11, 3, 5), L3, tried, False)[0], "night", "...e di notte si riprova")
+        ok = {"last_ok": self.at(10, 3, 10), "liked": L3, "window_start": self.at(10, 3), "window_until": self.at(10, 4), "state": "ok"}
+        self.assertIsNone(due(self.at(11, 3, 5), L3 + [4], ok, True), "è passato un giorno solo")
+        self.assertIsNone(due(self.at(12, 3, 5), L3, ok, True), "due giorni ma nessun film nuovo amato")
+        r = due(self.at(12, 3, 5), L3 + [4], ok, True)
+        self.assertEqual((r[0], r[1], r[2]), ("night", self.at(12, 3), self.at(12, 4)), "due giorni e un film nuovo")
+        self.assertIsNone(due(self.at(12, 14), L3 + [4], ok, True), "solo di notte")
+        self.assertEqual(due(self.at(15, 3, 30), L3 + [4], ok, True)[0], "night", "anche più tardi di due giorni")
+        night = {"last_ok": self.at(10, 3, 10), "liked": L3, "window_start": self.at(12, 3), "window_until": self.at(12, 4),
+                 "state": "error", "attempt": self.at(12, 3, 5)}
+        self.assertIsNone(due(self.at(12, 3, 10), L3 + [4], night, True), "errore: si aspettano 10 minuti")
+        self.assertEqual(due(self.at(12, 3, 16), L3 + [4], night, True)[0], "retry", "poi si riprova")
+        self.assertIsNone(due(self.at(12, 4, 1), L3 + [4], night, True), "dopo un'ora basta")
+        self.assertIsNone(due(self.at(12, 3, 59), L3 + [4], dict(night, state="running"), True), "in corso")
+        self.assertEqual(due(self.at(13, 3, 1), L3 + [4], night, True)[0], "night", "la notte dopo si riprova")
+        self.assertEqual(H, 3600)
+
+
+class TestGenerazione(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_server(TZ="Europe/Rome")
+
+    def recs(self, ai, store, items=None):
+        r = self.mod.Recs(ai, store, None)
+        r.items = dict((str(m["id"]), m) for m in (items or []))
+        r.meta = {"last_ok": 1, "liked": [1, 2, 3]}
+        return r
+
+    def test_i_nuovi_si_aggiungono_ai_vecchi(self):
+        old = [{"id": 50, "title": "Vecchio", "release_date": "1990-01-01", "added": 1, "rank": 0}]
+        ai = FakeAI(items=[{"id": 60, "title": "Nuovo", "release_date": "2001-01-01"}, {"id": 50, "title": "Vecchio"},
+                           {"id": 1, "title": "Già votato"}])
+        r = self.recs(ai, FakeStore(ratings=liked_ratings([1, 2, 3, 4])), old)
+        r._run("night", time.time() + 3600)
+        self.assertEqual(sorted(r.items), ["50", "60"])
+        self.assertEqual(r.items["60"]["prov"], [8])
+        self.assertEqual((r.meta["state"], r.meta["liked"], r.meta["added"]), ("ok", [1, 2, 3, 4], 1))
+        self.assertIn(50, ai.calls[0]["exclude"])            # i già proposti non vanno riproposti
+        self.assertIn("Vecchio (1990)", ai.calls[0]["proposed"])
+        self.assertEqual(ai.calls[0]["count"], 40)
+
+    def test_errore_restano_i_vecchi(self):
+        old = [{"id": 50, "title": "Vecchio", "added": 1, "rank": 0}]
+        r = self.recs(FakeAI(error=self.mod.AIError(503, "ai_overloaded")), FakeStore(ratings=liked_ratings([1, 2, 3, 4])), old)
+        r._run("night", time.time() + 3600)
+        self.assertEqual(sorted(r.items), ["50"])
+        self.assertEqual((r.meta["state"], r.meta["error"], r.meta["last_ok"]), ("error", "ai_overloaded", 1))
+
+    def test_oltre_l_ora_restano_i_vecchi(self):
+        old = [{"id": 50, "title": "Vecchio", "added": 1, "rank": 0}]
+        ai = FakeAI(items=[{"id": 60, "title": "Nuovo"}], delay=0.2)
+        r = self.recs(ai, FakeStore(ratings=liked_ratings([1, 2, 3, 4])), old)
+        r._run("night", time.time() + 0.1)               # la finestra finisce mentre Gemini risponde
+        self.assertEqual(sorted(r.items), ["50"])
+        self.assertEqual((r.meta["state"], r.meta["error"]), ("error", "recs_late"))
+
+    def test_aggiornamento_interrotto_da_un_riavvio(self):
+        mod = self.mod
+        r = mod.Recs(FakeAI(), FakeStore(), None)
+        r.meta = {"state": "running"}
+        r._save()
+        r2 = mod.Recs(FakeAI(), FakeStore(), None)
+        self.assertEqual((r2.meta["state"], r2.meta["error"]), ("error", "interrupted"))
 
 
 class TestTitoli(unittest.TestCase):
