@@ -4,6 +4,7 @@ import { after, before, describe, test } from 'node:test';
 import { findChrome, launch, sleep } from './cdp.mjs';
 import { backupFile, fakeRating } from './data.mjs';
 import { openApp, startStack } from './stack.mjs';
+import { startGemini } from './gemini.mjs';
 
 const skip = findChrome() ? false : 'Chrome/Chromium non trovato (imposta CHROME_BIN)';
 
@@ -51,7 +52,8 @@ describe('sicurezza', { skip }, () => {
   });
 
   test('la pagina rispetta la CSP: nessuna violazione e nessun errore JavaScript nelle sei sezioni e nella scheda', async () => {
-    const s = await startStack();
+    const gem = await startGemini();
+    const s = await startStack({ env: gem.env });
     const p = await openApp(browser, s);
     try {
       await p.waitFor("document.querySelectorAll('#obOut .card').length>0", 15000, 'card');
@@ -61,7 +63,7 @@ describe('sicurezza', { skip }, () => {
         await p.click(`.card[data-id="${id}"] .stars button[data-star="5"]`);
         await sleep(300);
       }
-      await p.waitFor("document.querySelectorAll('#recOut .card').length>0", 20000, 'consigli');
+      await p.waitFor("document.querySelectorAll('#recOut .card').length>0", 30000, 'consigli di Gemini');
       for (const h of ['#esplora', '#visti', '#da-vedere', '#gusti', '#impostazioni', '#per-te']) {
         await p.eval(`location.hash=${JSON.stringify(h)};true`);
         await sleep(600);
@@ -71,6 +73,6 @@ describe('sicurezza', { skip }, () => {
       await sleep(300);
       assert.deepEqual(await p.csp(), [], 'violazioni CSP');
       assert.deepEqual(p.errors, [], 'errori JavaScript');
-    } finally { await p.close(); await s.stop(); }
+    } finally { await p.close(); await s.stop(); gem.stop(); }
   });
 });

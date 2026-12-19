@@ -657,7 +657,7 @@ class TestStatoCompresso(unittest.TestCase):
 class TestConfigurazione(unittest.TestCase):
     VARS = {"APP_PASSWORD", "TMDB_KEY", "PORT", "SESSION_DAYS", "BACKUP_KEEP", "CACHE_MB", "LOG_REQUESTS",
             "SECURE_COOKIE", "HOST", "DATA_DIR", "PUBLIC_DIR", "TMDB_API_BASE", "ALLOWED_HOSTS",
-            "GEMINI_KEY", "GEMINI_MODEL", "GEMINI_API_BASE"}
+            "GEMINI_KEY", "GEMINI_MODEL", "GEMINI_API_BASE", "RECS_HOUR", "RECS_DAYS", "RECS_CHECK_SECONDS"}
 
     def test_valori_predefiniti(self):
         saved = os.environ.copy()

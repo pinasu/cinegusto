@@ -63,7 +63,8 @@ Dopo l'installazione, sul Raspberry tutto si trova in **`/opt/cinegusto`**:
     ├── state.json    voti, liste, preferenze
     ├── config.json   chiave TMDB inserita dall'app (se non è in .env)
     ├── secret.key    segreto per firmare gli accessi (non condividerlo)
-    ├── ai.json       analisi dei film fatte da Gemini (solo se usi Gemini)
+    ├── ai.json       analisi dei film fatte da Gemini
+    ├── recs.json     i consigli di Per te preparati da Gemini, e quando sono stati aggiornati
     └── backups/      un backup al giorno, gli ultimi 14
 ```
 
@@ -100,9 +101,9 @@ Puoi inserire la chiave in due modi:
 
 In entrambi i casi la chiave **non lascia mai il Raspberry**: i dispositivi non la vedono (vedi §10).
 
-### Facoltativo: chiave Gemini
+### Chiave Gemini (necessaria per i consigli)
 
-Con Gemini, CineGusto capisce **di cosa parlano davvero** i film che ami e ti propone film affini per temi e atmosfera, anche di generi del tutto diversi (§9, punto 4). Senza chiave l'app funziona come prima.
+I consigli di **Per te** arrivano solo da Gemini: capisce **di cosa parlano davvero** i film che ami e propone film affini per temi e atmosfera, anche di generi del tutto diversi (§9). **Senza chiave Gemini, Per te non propone film**; il resto dell'app (Esplora, Visti, Da vedere, Gusti) funziona comunque.
 
 1. Vai su <https://aistudio.google.com/apikey> con un account Google e premi **Create API key**. Non serve una carta di credito: il piano gratuito basta per l'uso personale.
 2. Aggiungi la chiave al file `.env` (sul PC prima di copiarlo, oppure sul Raspberry in `/opt/cinegusto/.env`):
@@ -229,16 +230,16 @@ L'app si apre a tutto schermo, con la sua icona, come un'app vera.
 ## 8. Le funzionalità, una per una
 
 ### ★ Per te
-Il cuore dell'app: una griglia di locandine scelte per te.
-- **✦ Consigli di Gemini** (se hai configurato `GEMINI_KEY`): film che condividono il *nucleo* di quelli che ami, con il motivo, per esempio "✦ Come Solaris: il lutto che torna sotto forma di ricordo". Se Gemini non risponde (limite gratuito esaurito, rete) vedi i consigli classici e un avviso.
+Il cuore dell'app: una griglia di locandine scelte **da Gemini** per te (§9). Senza `GEMINI_KEY` la sezione non propone film e spiega come attivarlo.
+- **✦ Il motivo** di ogni consiglio, con il film amato da cui nasce, per esempio "✦ Come Solaris: il lutto che torna sotto forma di ricordo".
 - **Percentuale di affinità** su ogni film: quanto somiglia ai tuoi gusti. Il badge è rosso sopra il 75%.
-- **"Perché…"**: il motivo del consiglio, cioè i film che hai amato da cui deriva ("Perché ti è piaciuto Inception e Interstellar"), oppure il genere o il tema che ricorre nei tuoi voti.
 - **Etichetta "Sulle tue"** e **loghi delle piattaforme**: quelle che hai scelto sono a colori, le altre in grigio.
-- **Solo sulle mie piattaforme**: se è attivo, vedi solo film inclusi negli abbonamenti che hai selezionato (anche gratis o con pubblicità).
-- **Filtri per genere** (chip in alto) sui consigli correnti.
-- **+ Da vedere** salva il film nella lista; **✕** lo scarta per sempre ("non me lo proporre più").
+- **Solo sulle mie piattaforme**: se è attivo, vedi solo i consigli inclusi negli abbonamenti che hai selezionato (anche gratis o con pubblicità). Il filtro agisce subito, senza ricalcolare.
+- **Filtri per genere** (chip in alto).
+- **+ Da vedere** salva il film nella lista; **✕** lo scarta per sempre. In entrambi i casi il film esce dai consigli.
 - **L'ho visto: valuta** mostra le stelle direttamente sulla scheda.
-- **↻ Aggiorna** ricalcola i consigli. Si ricalcolano da soli anche quando cambi voti o piattaforme, o dopo 24 ore.
+- **Stato in alto**: quando sono stati aggiornati i consigli e quando potranno arrivarne di nuovi. Se l'ultimo aggiornamento notturno non è riuscito, lo dice: restano i consigli precedenti.
+- **Primo lotto**: appena arrivi a 3 film amati, la pagina mostra "Sto preparando i primi consigli…" e li fa comparire da sola quando sono pronti.
 - **Avvio guidato**: finché non hai almeno 3 film con 4 o 5 stelle, la pagina mostra i film più votati di sempre da valutare velocemente, più una ricerca per titolo.
 
 ### 🔍 Esplora
@@ -289,39 +290,52 @@ Ogni modifica (un voto, un film in lista, una piattaforma) viene inviata subito 
 
 ## 9. Come funziona il motore dei consigli
 
-Il motore combina tre segnali. Prima traduce ogni voto in un **peso**:
+I consigli di **Per te** arrivano **solo da Gemini**. Li prepara il Raspberry, di notte, e li salva. Il telefono li legge e basta: non calcola niente.
+
+**1. Di cosa parlano davvero i film che ami.** Le parole chiave di TMDB descrivono soprattutto l'ambientazione: per *Solaris* dicono "spazio" e "stazione spaziale", mentre il film parla di lutto, memoria e senso di colpa. Per ogni film con 4 o 5 stelle il server manda a Gemini titolo, anno, regia, generi, parole chiave e trama, e ne ottiene:
+- il **nucleo**, in una frase;
+- da 3 a 6 **temi** profondi;
+- l'**atmosfera** e il **ritmo**.
+
+Le analisi si fanno a gruppi di 10 film per richiesta, vengono salvate in `data/ai.json` e non si ripetono più.
+
+**2. Le proposte.** Il server manda a Gemini:
+- i film amati (al massimo 30, prima i 5 stelle), ciascuno con la sua analisi e la tua nota;
+- i titoli dei film che non ti sono piaciuti, come film da evitare;
+- quelli già visti e quelli già proposti, da non riproporre.
+
+Gemini propone **40 film** che condividono il nucleo di quelli amati, anche di generi diversi, ciascuno con il film amato da cui nasce e il motivo.
+
+**3. Verifica su TMDB.** Ogni titolo viene cercato su TMDB e accettato solo se titolo e anno corrispondono (anno con tolleranza di uno). I film inventati o ambigui vengono scartati. Per quelli accettati il server salva anche le piattaforme del tuo paese su cui sono in abbonamento, gratis o con pubblicità.
+
+**4. Salvataggio.** I film verificati vengono salvati in `data/recs.json` e **si aggiungono** a quelli dei lotti precedenti: niente va perso. Un consiglio sparisce solo quando lo voti, lo scarti (✕) o lo metti in "Da vedere". I più recenti compaiono per primi, ciascuno lotto nell'ordine scelto da Gemini.
+
+**5. Quando si aggiornano.**
+- **Primo lotto**: appena hai almeno 3 film con 4 o 5 stelle, il server lo prepara subito, una volta sola.
+- **Poi solo di notte**, alle 3 (`RECS_HOUR`, ora locale), quando valgono **tutte e due** le condizioni:
+  - dall'ultimo aggiornamento riuscito sono passati **almeno 2 giorni** (`RECS_DAYS`);
+  - nel frattempo hai dato 4 o 5 stelle ad **almeno un film nuovo**. Se non ci sono film nuovi amati, i consigli non cambierebbero: non si chiama Gemini.
+- **Se qualcosa va storto** (Gemini sovraccarico, quota esaurita, rete), il server riprova ogni 10 minuti, ma solo per un'ora. Se entro l'ora non riesce, o se la risposta arriva dopo, **restano i consigli precedenti** e si riprova la notte dopo. Un aggiornamento interrotto da un riavvio del Raspberry vale come fallito.
+- Non c'è un pulsante per aggiornare a mano: i consigli cambiano solo di notte.
+
+**Percentuale di affinità.** Sulle locandine di Per te ed Esplora la percentuale indica quanto un film somiglia ai tuoi gusti. Per calcolarla l'app traduce ogni voto in un **peso**:
 
 | Stelle | Peso | Significato |
 |---|---|---|
-| ★★★★★ | +2,0 | lo adoro: cercane di simili con forza |
+| ★★★★★ | +2,0 | lo adoro |
 | ★★★★ | +1,2 | mi è piaciuto |
 | ★★★ | +0,15 | neutro |
-| ★★ | −0,9 | non mi è piaciuto: allontana i simili |
+| ★★ | −0,9 | non mi è piaciuto |
 | ★ | −1,7 | da evitare |
 
-**1. Film "semi" (filtraggio collaborativo di TMDB).** Quando voti un film, l'app scarica da TMDB (tramite il Raspberry) i suoi film *consigliati* (basati sul comportamento di milioni di utenti) e quelli *simili* (stessi generi e parole chiave). Questi elenchi vengono salvati insieme al voto, così il calcolo successivo non deve rifare le richieste. Ogni film candidato accumula punti: `peso del tuo voto × (1 − posizione/28)` se viene dai consigliati, `0,55 × peso del tuo voto × (1 − posizione/20)` se viene dai simili. Un film consigliato da tanti film che hai amato sale in cima; uno legato a film che hai odiato scende.
+Con questi pesi costruisce un profilo di **generi**, **parole chiave/temi**, **registi** e **attori**. Poi assegna a ogni film un'**affinità**, sommando:
+- generi: somma dei pesi normalizzati dei suoi generi, divisa per √(numero di generi);
+- bonus per temi (0,12 × peso) e regista (0,5 × peso), quando la scheda del film è in memoria;
+- qualità: `(voto TMDB − 6,5) × 0,3` se il film ha più di 80 voti, altrimenti −0,2.
 
-**2. Profilo dei gusti (filtraggio basato sul contenuto).** Dai tuoi voti l'app costruisce un profilo pesato di **generi**, **parole chiave/temi**, **registi** e **attori**. Ogni candidato riceve un'**affinità**:
-- generi: somma dei pesi normalizzati dei suoi generi, divisa per √(numero di generi), così un film non vince solo perché ha tanti generi;
-- se la scheda completa del film è già in memoria: bonus per i temi (0,12 × peso) e per il regista (0,5 × peso);
-- qualità: `(voto TMDB − 6,5) × 0,3` se il film ha più di 80 voti, altrimenti una piccola penalità (−0,2) per i film poco votati.
+In Per te si aggiunge la posizione nella lista di Gemini, `2,4 × (1 − posizione/40)`.
 
-**3. Esplorazione mirata.** Per non restare chiuso nei "film simili ai simili", il motore interroga anche TMDB Discover per i tuoi **3 generi preferiti** e i tuoi **2 temi più forti**, già filtrati sulle tue piattaforme, e aggiunge i risultati con un piccolo punteggio di partenza.
-
-**Punteggio finale** = punti dei semi + 1,3 × affinità + qualità. I candidati vengono ordinati per punteggio.
-
-**Filtro piattaforme.** Se "Solo sulle mie piattaforme" è attivo, il motore controlla la disponibilità dei migliori 90 candidati, 12 alla volta, finché non ne trova 36 inclusi nei tuoi abbonamenti (flatrate, gratis o con pubblicità) nel paese scelto.
-
-**Percentuale mostrata** = `50 + 46 × tanh(punteggio / 2,6)`: una curva morbida tra circa il 4% e il 96%. I film già votati, scartati o (in Esplora) già visti vengono esclusi.
-
-**4. Affinità profonda con Gemini (facoltativa).** Le parole chiave di TMDB descrivono soprattutto l'ambientazione: per *Solaris* dicono "spazio" e "stazione spaziale", mentre il film parla di lutto, memoria e senso di colpa. Con `GEMINI_KEY`:
-- **Analisi dei film amati.** Per ogni film con 4 o 5 stelle il server manda a Gemini titolo, anno, regia, generi, parole chiave e trama. Ne ottiene il **nucleo** (una frase), da 3 a 6 **temi** profondi, l'**atmosfera** e il **ritmo**. Le analisi si fanno a gruppi di 10 film per richiesta, vengono salvate in `data/ai.json` e non si ripetono più. Quando dai 4 o 5 stelle a un film, l'analisi parte da sola dopo qualche secondo, insieme a quelle degli altri film votati nel frattempo.
-- **Proposte.** A ogni calcolo dei consigli il server manda a Gemini i film amati, ciascuno con la sua analisi e la tua nota, i titoli dei film che non ti sono piaciuti (da evitare) e quelli già visti (da non riproporre). Gemini propone 24 film che condividono il nucleo di quelli amati, anche di generi diversi, ciascuno con il film amato da cui nasce e il motivo.
-- **Verifica su TMDB.** Ogni titolo proposto viene cercato su TMDB e accettato solo se titolo e anno corrispondono (anno con tolleranza di uno). I film inventati o ambigui vengono scartati, così vedi solo film veri, con locandina e piattaforme.
-- **Nel punteggio.** I film verificati entrano tra i candidati con un punteggio di partenza `2,4 × (1 − posizione/40)`, pari a quello di un film consigliato da un tuo 5 stelle, e poi seguono le stesse regole degli altri: affinità, qualità, filtro piattaforme. Sulla scheda il motivo è quello di Gemini, con ✦.
-- **Risparmio di messaggi.** Le proposte restano in memoria sul Raspberry per 12 ore e vengono richieste di nuovo solo se cambiano voti o note, o se premi Aggiorna. Gemini lavora in parallelo al calcolo classico: se non risponde, i consigli classici arrivano comunque.
-
-**Cache.** Il risultato viene memorizzato sul dispositivo con una "firma" (voti + piattaforme + paese + Gemini attivo o no) e ricalcolato solo quando la firma cambia, dopo 24 ore o premendo Aggiorna.
+La percentuale mostrata è `50 + 46 × tanh(punteggio / 2,6)`: una curva morbida tra circa il 4% e il 96%. Per avere generi, registi e temi dei film votati, aprendo Per te o Gusti l'app scarica da TMDB la scheda dei film che ancora non ce l'hanno, 5 alla volta.
 
 ---
 
@@ -387,8 +401,9 @@ La pagina viene servita con una **Content-Security-Policy** restrittiva: script 
 - **Risposte strutturate**: Gemini deve rispondere con un JSON che rispetta uno schema (`responseSchema`). Il server controlla comunque ogni campo e scarta quelli non validi.
 - **Scelta del modello**: con `GEMINI_MODEL` vuota il server legge l'elenco dei modelli (`GET /models`) e usa il più recente con nome `gemini-<versione>-flash`, preferendolo al `-flash-lite`; scarta anteprime, audio e immagini. Se Google risponde 404 (modello ritirato) sceglie di nuovo e ripete la richiesta una volta. `ai_model` significa: modello indicato non disponibile, oppure nessun Flash disponibile per la chiave.
 - **Una richiesta alla volta**: il piano gratuito ha limiti al minuto e al giorno. Gli errori vengono tradotti in codici chiari: `ai_quota` (429, limite raggiunto), `ai_key` (chiave non valida), `ai_model` (modello non disponibile), `ai_overloaded` (503, Gemini sovraccarico anche dopo 3 tentativi), `ai_unreachable`, `ai_bad_response`, `ai_off` (chiave non configurata).
-- **Sovraccarico (503)**: col piano gratuito Gemini risponde spesso "sovraccarico" nelle ore di punta. Il server riprova dopo 3 e poi 6 secondi. Con il modello automatico, al terzo errore prova un altro modello Flash disponibile. Se non va ancora, l'app mostra i consigli classici e riprova Gemini da sola dopo 10 minuti.
-- **Cache su disco** delle analisi (`data/ai.json`, al massimo 3000 film, scrittura atomica) e **in memoria** delle proposte (12 ore).
+- **Sovraccarico (503)**: col piano gratuito Gemini risponde spesso "sovraccarico" nelle ore di punta. Il server riprova dopo 3 e poi 6 secondi. Con il modello automatico, al terzo errore prova un altro modello Flash disponibile. Se non va ancora, l'aggiornamento dei consigli fallisce e si riprova tra 10 minuti, entro l'ora concessa (§9).
+- **Cache su disco** delle analisi (`data/ai.json`, al massimo 3000 film, scrittura atomica).
+- **Consigli salvati** in `data/recs.json` (al massimo 300 film, scrittura atomica), con lo stato dell'ultimo aggiornamento. Un thread del server controlla ogni `RECS_CHECK_SECONDS` secondi se è il momento di aggiornarli (§9): la regola sta in `recs_due()`, che si può provare senza aspettare la notte. Il nuovo lotto si prepara tutto in memoria e si salva solo se completo ed entro l'ora concessa, quindi un errore non tocca i consigli già salvati.
 
 ### Frontend
 - **Un solo file**, `index.html`, in **JavaScript puro** (nessun framework, nessuna compilazione). È facile da leggere e da modificare, e il server lo tiene in memoria anche compresso (gzip): circa 26 KB trasferiti.
@@ -425,7 +440,7 @@ Tutte le risposte sono in JSON. Le chiamate POST richiedono `Content-Type: appli
 | POST | `/api/config` | sessione | `{"tmdb_key":"…"}`: la verifica con TMDB e la salva (stringa vuota = rimuovi). 409 se è impostata in `.env` |
 | GET | `/api/tmdb/<percorso>?…` | sessione | proxy verso `https://api.themoviedb.org/3/<percorso>` (solo i percorsi in lista bianca, altrimenti 404 `path_not_allowed`) |
 | POST | `/api/ai/analyze` | sessione | `{"ids":[…], "cached_only":false}` (al massimo 40 film) → `{"analyses":{"id":{"nucleo","temi","atmosfera","ritmo","title","year"}}}`. Con `cached_only:true` restituisce solo le analisi già fatte, senza chiamare Gemini |
-| POST | `/api/ai/recommend` | sessione | `{"rated":[{"id","title","year","stars","note"}],"exclude":[…],"fresh":false}` → `{"items":[{id,title,release_date,poster_path,genre_ids,vote_average,vote_count,popularity,why,from,from_id}],"model":"…"}`, solo film verificati su TMDB. Errori: 409 `ai_off`, 429 `ai_quota`, 400 `ai_need_likes`, 502/504 per chiave, modello o rete |
+| GET | `/api/recs` | sessione | i consigli di Per te salvati (`items`, già senza i film votati, scartati o in lista), più `last_ok` (ultimo aggiornamento riuscito), `state` (`ok`, `running`, `error`), `error`, `liked`, `new_liked` (film amati dopo l'ultimo aggiornamento), `hour`, `days`. Senza chiave Gemini: `enabled:false` e nessun film |
 | GET | `/`, `/index.html`, icone, manifest | libero | file statici |
 
 Qualsiasi richiesta rivolta a un nome non ammesso (§10, "DNS rebinding") riceve 400: `{"error":"host_not_allowed","detail":"…"}` per le API, un breve testo per le pagine.
@@ -456,7 +471,10 @@ sudo systemctl restart cinegusto
 | `ALLOWED_HOSTS` | *(vuota)* | Nomi in più con cui apri l'app, separati da virgola (per esempio `film.casa,cinegusto.lan`). Indirizzi IP, `localhost` e il nome del Raspberry (anche `.local`) vanno sempre bene. `*` disattiva il controllo (sconsigliato) |
 | `DATA_DIR`, `PUBLIC_DIR` | impostati dal servizio | Cartella dati e cartella dei file dell'app |
 | `TMDB_API_BASE` | `https://api.themoviedb.org/3` | Indirizzo dell'API (serve solo per i test) |
-| `GEMINI_KEY` | *(vuota)* | Chiave di Google AI Studio. Vuota = Gemini spento, l'app funziona come prima (§3) |
+| `GEMINI_KEY` | *(vuota)* | Chiave di Google AI Studio. Vuota = Gemini spento: Per te non propone film (§3) |
+| `RECS_HOUR` | `3` | Ora della notte (0-23, ora locale secondo `TZ`) in cui il server può aggiornare i consigli |
+| `RECS_DAYS` | `2` | Giorni minimi tra due aggiornamenti dei consigli |
+| `RECS_CHECK_SECONDS` | `60` | Ogni quanti secondi il server controlla se è il momento di aggiornare (serve ai test) |
 | `GEMINI_MODEL` | *(vuota: automatico)* | Modello Gemini da usare. Vuota = il Flash stabile più recente disponibile per la chiave, scelto dal server |
 | `GEMINI_API_BASE` | `https://generativelanguage.googleapis.com/v1beta` | Indirizzo dell'API Gemini (serve solo per i test) |
 
@@ -551,12 +569,14 @@ Prima di cancellare, `--tutto` salva dati e `.env` in `~/cinegusto-dati-AAAA-MM-
 | "Chiave TMDB non valida" | Ricopia la chiave senza spazi in `/opt/cinegusto/.env` (oppure inseriscila dall'app) e verifica su themoviedb.org che sia attiva |
 | "Il Raspberry non riesce a raggiungere TMDB" | Il Raspberry non ha accesso a internet o il DNS non risponde: prova `curl -I https://api.themoviedb.org` sul Raspberry |
 | "Troppi tentativi" | Aspetta il tempo indicato: il blocco riguarda solo l'IP che ha sbagliato |
-| "Gemini ha esaurito per ora i messaggi gratuiti" | Hai raggiunto il limite del piano gratuito (al minuto o al giorno): i consigli classici funzionano, riprova più tardi. Le tue quote sono su Google AI Studio |
+| "Gemini ha esaurito per ora i messaggi gratuiti" | Hai raggiunto il limite del piano gratuito (al minuto o al giorno): restano i consigli già salvati e il server riprova da solo (§9). Le tue quote sono su Google AI Studio |
 | "La chiave Gemini non è valida" | Controlla `GEMINI_KEY` in `/opt/cinegusto/.env` (niente spazi né virgolette) e riavvia |
 | "Il modello Gemini non è disponibile per la tua chiave" | Il modello scritto in `GEMINI_MODEL` è stato ritirato o non è incluso nel tuo piano. Togli la riga `GEMINI_MODEL` da `/opt/cinegusto/.env` e riavvia: il server sceglie da solo un modello disponibile. Nel log c'è il nome del modello rifiutato |
-| "Gemini è sovraccarico in questo momento" | Succede col piano gratuito, nelle ore di punta. L'app riprova da sola dopo 10 minuti, oppure premi ↻ Aggiorna più tardi |
+| "Gemini è sovraccarico in questo momento" | Succede col piano gratuito, nelle ore di punta. Il server riprova ogni 10 minuti per un'ora; poi restano i consigli precedenti e si riprova la notte dopo |
+| Per te: "Per avere consigli nuovi valuta altri film che ti piacciono" | È normale: i consigli si aggiornano solo di notte, al massimo ogni 2 giorni e solo se nel frattempo hai dato 4 o 5 stelle a film nuovi (§9) |
+| Per te: "I consigli arrivano da Gemini" e nessun film | Manca `GEMINI_KEY` nel file `.env` (§3) |
 | "Gemini non è disponibile in questo momento (codice: …)" | Il codice dice cosa è successo; il dettaglio è nel log: `journalctl -u cinegusto -n 100 \| grep -i gemini` |
-| I consigli ✦ ci mettono molto | La prima volta Gemini analizza i film amati e poi propone: può volerci fino a un minuto. Dopo, analisi e proposte restano in cache |
+| I primi consigli ci mettono un po' | La prima volta Gemini analizza i film amati e poi propone: può volerci qualche minuto. La pagina li fa comparire da sola quando sono pronti |
 | Locandine che non compaiono | Le carica il dispositivo direttamente da `image.tmdb.org`: controlla che il dispositivo navighi e che un ad-blocker (anche Pi-hole) non blocchi quel dominio |
 | Pochi consigli o nessuno | Con "Solo sulle mie piattaforme" e poche piattaforme selezionate i risultati si riducono: aggiungine o disattiva il filtro. Più film voti, più i consigli diventano precisi |
 | "Non sincronizzato" in alto | Il Raspberry non risponde: le modifiche restano in coda e partono da sole appena torna raggiungibile |
@@ -575,7 +595,7 @@ Prima di cancellare, `--tutto` salva dati e `.env` in `~/cinegusto-dati-AAAA-MM-
 - **Dati di TMDB**: alcune trame potrebbero non essere tradotte in italiano, e la disponibilità sulle piattaforme (fornita da JustWatch) può avere qualche giorno di ritardo rispetto ai cataloghi reali. Per la cache, una variazione può comparire nell'app fino a 6 ore dopo.
 - **Temi in inglese**: le parole chiave di TMDB esistono solo in inglese.
 - **Limiti di TMDB**: l'uso personale è gratuito. Il server rispetta i limiti di richieste (in caso di 429 rallenta e ritenta).
-- **Gemini, piano gratuito**: Google può usare i testi inviati per migliorare i suoi servizi (vedi §3 per cosa viene inviato). I limiti gratuiti possono cambiare: se si esauriscono restano i consigli classici. Un modello linguistico può sbagliare un'analisi o un motivo; i titoli invece sono sempre verificati su TMDB.
+- **Gemini, piano gratuito**: Google può usare i testi inviati per migliorare i suoi servizi (vedi §3 per cosa viene inviato). I limiti gratuiti possono cambiare: se si esauriscono, restano i consigli già salvati. Un modello linguistico può sbagliare un'analisi o un motivo; i titoli invece sono sempre verificati su TMDB.
 - **Solo film**: le serie TV non sono incluse.
 
 ---
@@ -584,5 +604,5 @@ Prima di cancellare, `--tutto` salva dati e `.env` in `~/cinegusto-dati-AAAA-MM-
 
 - Dati sui film, immagini e consigli: **[TMDB](https://www.themoviedb.org)**. *Questa app usa l'API di TMDB ma non è approvata né certificata da TMDB.*
 - Disponibilità sulle piattaforme: **[JustWatch](https://www.justwatch.com)**, tramite TMDB.
-- Analisi dei temi e proposte facoltative: **Gemini** di Google.
+- Analisi dei temi e consigli: **Gemini** di Google.
 - Font: Big Shoulders Display e Instrument Sans (Google Fonts).

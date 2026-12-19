@@ -158,30 +158,6 @@ describe('interfaccia', { skip }, () => {
     } finally { await p.close(); await s.stop(); }
   });
 
-  test('Per te: se cambio il filtro mentre i consigli si calcolano, alla fine valgono le impostazioni nuove', async () => {
-    const s = await startStack();
-    await s.api.ops([
-      { c: 'ratings', k: '101', v: fakeRating(101, 5) }, { c: 'ratings', k: '104', v: fakeRating(104, 5) }, { c: 'ratings', k: '107', v: fakeRating(107, 4) },
-      { c: 'settings', k: 'providers', v: [8, 119] }, { c: 'settings', k: 'provInit', v: true }, { c: 'settings', k: 'onlyMine', v: true }, { c: 'settings', k: 'region', v: 'IT' },
-    ]);
-    const p = await browser.newPage();
-    try {
-      const h = await p.hold(/discover\/movie/);
-      await p.goto(s.base + '/#per-te');
-      await p.waitFor("!document.getElementById('login').hidden", 8000, 'login');
-      await p.eval("document.getElementById('pw').value='password-di-prova';document.getElementById('loginF').requestSubmit();true");
-      await until(() => h.held.length > 0, 10000, 'calcolo in corso');
-      await p.click('#onlyMine');        // spegne "Solo sulle mie piattaforme" durante il calcolo
-      await sleep(300);
-      await h.stop();                     // da qui le risposte passano
-      await p.waitFor("document.querySelectorAll('#recOut .card').length>0", 20000, 'consigli');
-      await sleep(1500);
-      const sig = await p.eval("JSON.parse(localStorage.getItem('cinegusto_recs')).sig");
-      assert.ok(sig.endsWith('falseIT'), 'i consigli mostrati sono calcolati con il filtro spento (firma: ' + sig.slice(-12) + ')');
-      assert.equal(await p.eval("document.getElementById('onlyMine').checked"), false);
-    } finally { await p.close(); await s.stop(); }
-  });
-
   // UI-11: stelle piene e vuote distinguibili (contrasto >= 3:1, WCAG 1.4.11) nei due temi,
   // anche nei browser senza light-dark() (simulati rendendo la funzione sconosciuta)
   test('stelle del voto: contrasto sufficiente nei temi chiaro e scuro, anche su browser vecchi', async () => {

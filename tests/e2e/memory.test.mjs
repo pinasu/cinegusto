@@ -1,6 +1,6 @@
 // Memoria del browser: le schede TMDB complete non devono accumularsi senza limite.
-// Scenario: 150 voti importati senza dati per i consigli (es. da un backup esterno):
-// "Per te" scarica la scheda di ognuno. Misura dell'heap JavaScript dopo la garbage collection.
+// Scenario: 150 voti importati senza dati TMDB (es. da un backup esterno): aprendo
+// "Per te" l'app scarica la scheda di ognuno (generi, registi, temi per percentuali e Gusti). Misura dell'heap JavaScript dopo la garbage collection.
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { findChrome, launch, sleep } from './cdp.mjs';
@@ -25,7 +25,7 @@ describe('memoria', { skip }, () => {
   before(async () => { browser = await launch(); });
   after(async () => { await browser?.close(); });
 
-  test(`dopo aver calcolato i consigli su 150 film l'heap resta sotto ${HEAP_LIMIT_MB} MB`, async () => {
+  test(`dopo aver scaricato le schede di 150 film l'heap resta sotto ${HEAP_LIMIT_MB} MB`, async () => {
     const s = await startStack();
     const p = await openApp(browser, s, '#impostazioni');
     try {
@@ -33,7 +33,7 @@ describe('memoria', { skip }, () => {
       await p.setFile('#importFile', backupFile({ ratings: manyRatings(150, { withD: false }) }));
       await p.waitFor("document.getElementById('toast').textContent.startsWith('Importati')", 8000, 'importazione');
       await p.eval("location.hash='#per-te';true");
-      await p.waitFor("document.querySelectorAll('#recOut .card').length>0", 120000, 'consigli');
+      await p.waitFor("document.documentElement.dataset.cgDetails==='ok'", 120000, 'schede dei film votati');
       await sleep(1000);
       const used = await heapMB(p);
       console.log(`# heap: prima ${base.toFixed(1)} MB, dopo ${used.toFixed(1)} MB (+${(used - base).toFixed(1)} MB)`);

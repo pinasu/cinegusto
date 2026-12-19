@@ -13,8 +13,9 @@ Cosa fa:
   * conserva voti, lista "da vedere", film scartati e preferenze in
     data/state.json (scritture atomiche, salvataggio differito, backup giornalieri)
   * protegge tutto con una password opzionale (cookie firmato HMAC)
-  * facoltativo: con GEMINI_KEY chiede a Gemini di cosa parlano davvero i film
-    che ami e film affini per temi e atmosfera, verificati uno a uno su TMDB
+  * con GEMINI_KEY chiede a Gemini di cosa parlano davvero i film che ami e, di
+    notte, film affini per temi e atmosfera, verificati uno a uno su TMDB e
+    salvati in data/recs.json (sono i consigli di "Per te")
 
 Configurazione tramite variabili d'ambiente: vedi README.md o .env.example.
 """
@@ -69,6 +70,12 @@ GEMINI_KEY = os.environ.get("GEMINI_KEY", "").strip()
 # quelli che la chiave può usare, così un modello ritirato da Google non blocca l'app.
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "").strip()
 GEMINI_API = os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta").strip().rstrip("/")
+# Consigli notturni: alle RECS_HOUR (ora locale, vedi TZ), al massimo ogni RECS_DAYS giorni
+# e solo se nel frattempo hai dato 4 o 5 stelle a film nuovi. Se entro un'ora non riesce,
+# restano i consigli precedenti. RECS_CHECK_SECONDS: ogni quanto il server controlla.
+RECS_HOUR = min(23, max(0, int(os.environ.get("RECS_HOUR", "3").strip() or "3")))
+RECS_DAYS = max(1, int(os.environ.get("RECS_DAYS", "2").strip() or "2"))
+RECS_CHECK_SECONDS = max(1, int(os.environ.get("RECS_CHECK_SECONDS", "60").strip() or "60"))
 ALLOWED_HOSTS = frozenset(h.lower().rstrip(".") for h in re.split(r"[,\s]+", os.environ.get("ALLOWED_HOSTS", "")) if h)
 
 MAX_BODY = 4 * 1024 * 1024
@@ -960,7 +967,7 @@ class Gemini:
                 log.error("Salvataggio delle analisi non riuscito: %s", e)
 
     # --- consigli --------------------------------------------------------------
-    def recommend(self, rated, exclude, fresh=False, count=24):
+    def recommend(self, rated, exclude, fresh=False, count=24, proposed=None):
         """rated: [{id, title, year, stars, note}] dei film votati. Restituisce film
         proposti da Gemini e verificati su TMDB, ciascuno con il film amato da cui nasce."""
         liked = sorted((r for r in rated if r["stars"] >= 4), key=lambda r: -r["stars"])[:30]
@@ -991,6 +998,7 @@ class Gemini:
             ("\n\nFilm che NON mi sono piaciuti (evita film simili a questi): " +
              "; ".join("%s (%s)" % (r["title"], r["year"] or "?") for r in disliked) if disliked else "") +
             "\n\nFilm che ho già visto (non proporli): " + "; ".join(seen) +
+            ("\n\nFilm che mi hai già proposto (non riproporli): " + "; ".join(proposed[:300]) if proposed else "") +
             "\n\nProponimi %d film che condividono il NUCLEO di quelli che amo (temi, domande, atmosfera), "
             "anche con generi e ambientazioni del tutto diversi: per esempio da Solaris possono nascere "
             "Arrival ma anche Eternal Sunshine of the Spotless Mind. Mescola titoli noti e meno ovvi, epoche "
@@ -1064,27 +1072,190 @@ class Gemini:
                                                  "vote_average", "vote_count", "popularity"))
 
 
+# --------------------------------------------------------------------------
+# Consigli di "Per te": generati di notte da Gemini e salvati su disco
+# --------------------------------------------------------------------------
+RECS_RETRY = 600          # dopo un errore si riprova ogni 10 minuti...
+RECS_WINDOW = 3600        # ...ma solo entro un'ora: poi restano i consigli precedenti
+RECS_MIN_LIKED = 3
+RECS_COUNT = 40
+RECS_MAX_ITEMS = 300
+
+
+def hour_start(now):
+    """Inizio dell'ora locale in corso (timestamp)."""
+    t = time.localtime(now)
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, t.tm_hour, 0, 0, t.tm_wday, t.tm_yday, t.tm_isdst))
+
+
+def recs_due(now, liked, meta, has_items):
+    """Decide se generare i consigli adesso. Restituisce (motivo, inizio, fine finestra) o None.
+
+    - "first": non ci sono ancora consigli: il primo lotto si prepara subito (una volta);
+    - "night": è l'ora RECS_HOUR, sono passati almeno RECS_DAYS giorni dall'ultimo
+      aggiornamento riuscito e da allora hai amato (4-5 stelle) film nuovi;
+    - "retry": il tentativo è fallito ma l'ora concessa non è ancora finita.
+    """
+    if len(liked) < RECS_MIN_LIKED:
+        return None
+    ws, wu = meta.get("window_start") or 0, meta.get("window_until") or 0
+    if ws <= now < wu:
+        if meta.get("state") == "error" and now - (meta.get("attempt") or 0) >= RECS_RETRY:
+            return ("retry", ws, wu)
+        return None
+    last_ok = meta.get("last_ok") or 0
+    if not last_ok and not has_items and not meta.get("first_tried"):
+        return ("first", now, now + RECS_WINDOW)
+    if time.localtime(now).tm_hour != RECS_HOUR:
+        return None
+    night = hour_start(now)
+    if ws == night:
+        return None  # stanotte già tentato
+    if last_ok:
+        if now - last_ok < RECS_DAYS * 86400 - 2 * 3600:
+            return None
+        if not set(liked) - set(meta.get("liked") or []):
+            return None  # nessun film nuovo che possa dare consigli nuovi
+    return ("night", night, night + RECS_WINDOW)
+
+
+class Recs:
+    """Lotti di consigli di Gemini salvati in data/recs.json. I nuovi si aggiungono ai
+    precedenti; un consiglio sparisce quando il film viene votato, scartato o messo in
+    "Da vedere". Un aggiornamento fallito non tocca quelli già salvati."""
+
+    def __init__(self, ai, store, tmdb):
+        self.ai, self.store, self.tmdb = ai, store, tmdb
+        self.path = os.path.join(DATA_DIR, "recs.json")
+        self.lock = threading.Lock()
+        data = read_json(self.path, {})
+        items = data.get("items")
+        meta = data.get("meta")
+        self.items = items if isinstance(items, dict) else {}
+        self.meta = meta if isinstance(meta, dict) else {}
+        if self.meta.get("state") == "running":
+            self.meta["state"] = "error"
+            self.meta["error"] = "interrupted"
+        self.running = False
+
+    def _save(self):
+        data = json.dumps({"v": 1, "items": self.items, "meta": self.meta}, ensure_ascii=False,
+                          separators=(",", ":")).encode("utf-8")
+        try:
+            atomic_write(self.path, data)
+        except OSError as e:
+            log.error("Salvataggio dei consigli non riuscito: %s", e)
+
+    def _snapshot(self):
+        st = json.loads(self.store.dump().decode("utf-8"))
+        ratings = st.get("ratings") if isinstance(st.get("ratings"), dict) else {}
+        rated = []
+        for k, r in ratings.items():
+            if not isinstance(r, dict) or not str(k).isdigit() or r.get("stars") not in (1, 2, 3, 4, 5):
+                continue
+            rated.append({"id": int(k), "stars": r["stars"], "title": clip(r.get("title"), 120),
+                          "year": clip(str(r.get("date") or "")[:4], 4), "note": clip(r.get("note"), 300)})
+        hidden = set(int(k) for k in list(st.get("dismissed") or {}) + list(st.get("watch") or {}) if str(k).isdigit())
+        hidden |= set(r["id"] for r in rated)
+        settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
+        region = settings.get("region") if isinstance(settings.get("region"), str) and re.match(r"^[A-Z]{2}$", settings.get("region")) else "IT"
+        return rated, hidden, region
+
+    @staticmethod
+    def liked_ids(rated):
+        return sorted(r["id"] for r in rated if r["stars"] >= 4)
+
+    def tick(self, now=None):
+        """Chiamata periodicamente: se è il momento, avvia la generazione in sottofondo."""
+        if not self.ai.enabled or self.running:
+            return None
+        now = now or time.time()
+        rated, hidden, region = self._snapshot()
+        with self.lock:
+            due = recs_due(now, self.liked_ids(rated), self.meta, bool(self.items))
+            if not due:
+                return None
+            reason, ws, wu = due
+            self.meta.update({"window_start": ws, "window_until": wu, "state": "running", "attempt": now})
+            if reason == "first":
+                self.meta["first_tried"] = True
+            self.running = True
+            self._save()
+        threading.Thread(target=self._run, args=(reason, wu), daemon=True).start()
+        return reason
+
+    def _run(self, reason, deadline):
+        log.info("Consigli: aggiornamento %s avviato", {"first": "iniziale", "night": "notturno", "retry": "(nuovo tentativo)"}[reason])
+        try:
+            rated, hidden, region = self._snapshot()
+            with self.lock:
+                current = dict(self.items)
+            proposed = ["%s (%s)" % (m.get("title"), str(m.get("release_date") or "")[:4]) for m in current.values()]
+            items = self.ai.recommend(rated, sorted(hidden | set(int(k) for k in current)), fresh=True,
+                                      count=RECS_COUNT, proposed=proposed)
+            if time.time() > deadline:
+                raise AIError(504, "recs_late")
+
+            def prov(m):
+                d = self.ai._tmdb_json("/movie/%d/watch/providers" % m["id"], [])
+                r = (d.get("results") or {}).get(region) or {}
+                return sorted(set(p.get("provider_id") for k in ("flatrate", "free", "ads") for p in r.get(k) or []
+                                  if isinstance(p, dict) and isinstance(p.get("provider_id"), int)))
+
+            provs = parallel(items, prov)
+            if time.time() > deadline:
+                raise AIError(504, "recs_late")
+            now = time.time()
+            rated, hidden, _ = self._snapshot()
+            with self.lock:
+                added = 0
+                for i, (m, pv) in enumerate(zip(items, provs)):
+                    if str(m["id"]) in self.items or m["id"] in hidden:
+                        continue
+                    m.update({"added": int(now), "rank": i, "region": region, "prov": pv})
+                    self.items[str(m["id"])] = m
+                    added += 1
+                self._prune(hidden)
+                self.meta.update({"state": "ok", "error": "", "last_ok": int(now), "liked": self.liked_ids(rated), "added": added})
+                self._save()
+            log.info("Consigli: %d nuovi film salvati (%d in tutto)", added, len(self.items))
+        except Exception as e:
+            code = getattr(e, "code", None) or type(e).__name__
+            with self.lock:
+                self.meta.update({"state": "error", "error": str(code), "attempt": time.time()})
+                self._save()
+            log.warning("Consigli: aggiornamento non riuscito (%s), restano quelli precedenti", code)
+        finally:
+            self.running = False
+
+    def _prune(self, hidden):
+        for k in [k for k in self.items if int(k) in hidden]:
+            del self.items[k]
+        if len(self.items) > RECS_MAX_ITEMS:
+            for k in sorted(self.items, key=lambda k: (self.items[k].get("added", 0), -self.items[k].get("rank", 0)))[:len(self.items) - RECS_MAX_ITEMS]:
+                del self.items[k]
+
+    def view(self):
+        rated, hidden, region = self._snapshot()
+        with self.lock:
+            items = [m for k, m in self.items.items() if int(k) not in hidden]
+            meta = dict(self.meta)
+        items.sort(key=lambda m: (-m.get("added", 0), m.get("rank", 0)))
+        liked = self.liked_ids(rated)
+        return {
+            "enabled": self.ai.enabled, "items": items, "last_ok": meta.get("last_ok") or 0,
+            "state": "running" if self.running else meta.get("state") or "", "error": meta.get("error") or "",
+            "liked": len(liked), "new_liked": len(set(liked) - set(meta.get("liked") or [])) if meta.get("last_ok") else len(liked),
+            "min_liked": RECS_MIN_LIKED, "hour": RECS_HOUR, "days": RECS_DAYS,
+        }
+
+
 def int_list(v, n):
     out = []
     for x in v if isinstance(v, list) else []:
         if isinstance(x, int) and not isinstance(x, bool) and 0 < x < 10 ** 10:
             out.append(x)
     return out[:n]
-
-
-def rated_list(v):
-    out = []
-    for r in v if isinstance(v, list) else []:
-        if not isinstance(r, dict):
-            continue
-        mid, stars = r.get("id"), r.get("stars")
-        if not (isinstance(mid, int) and not isinstance(mid, bool) and 0 < mid < 10 ** 10):
-            continue
-        if stars not in (1, 2, 3, 4, 5):
-            continue
-        out.append({"id": mid, "stars": stars, "title": clip(r.get("title"), 120),
-                    "year": clip(r.get("year"), 4), "note": clip(r.get("note"), 300)})
-    return out[:300]
 
 
 # --------------------------------------------------------------------------
@@ -1310,6 +1481,8 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/"):
                 if not self.authed():
                     return self.send_json(401, {"error": "auth"})
+                if path == "/api/recs":
+                    return self.send_json(200, APP.recs.view())
                 if path == "/api/state":
                     return self.send_bytes(200, APP.store.dump_gzip(), extra={"Cache-Control": "no-store"}, gzipped=True)
                 if path.startswith("/api/tmdb/"):
@@ -1390,6 +1563,9 @@ class Handler(BaseHTTPRequestHandler):
                     rev = APP.store.apply(body.get("ops"))
                 except StoreClosed:
                     return self.send_json(503, {"error": "shutting_down"}, {"Retry-After": "10"})
+                if APP.ai.enabled and not APP.recs.meta.get("last_ok"):
+                    # ancora nessun consiglio: il primo lotto parte appena ci sono abbastanza voti
+                    threading.Thread(target=APP.recs.tick, daemon=True).start()
                 return self.send_json(200, {"ok": True, "rev": rev})
             if path == "/api/ai/analyze":
                 body = self.read_json_body()
@@ -1400,14 +1576,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(200, {"analyses": APP.ai.analyze(ids)})
                 except (AIError, TMDBError) as e:
                     return self.send_json(e.status, {"error": e.code})
-            if path == "/api/ai/recommend":
-                body = self.read_json_body()
-                try:
-                    items = APP.ai.recommend(rated_list(body.get("rated")), int_list(body.get("exclude"), 5000),
-                                             fresh=body.get("fresh") is True)
-                except (AIError, TMDBError) as e:
-                    return self.send_json(e.status, {"error": e.code})
-                return self.send_json(200, {"items": items, "model": APP.ai.current_model()})
             if path == "/api/config":
                 body = self.read_json_body()
                 if ENV_TMDB_KEY:
@@ -1474,6 +1642,7 @@ def main():
     APP.tmdb = TMDBProxy(APP.config)
     APP.static = Static(PUBLIC_DIR)
     APP.ai = Gemini(APP.tmdb)
+    APP.recs = Recs(APP.ai, APP.store, APP.tmdb)
 
     stop = threading.Event()
 
@@ -1482,6 +1651,16 @@ def main():
             APP.store.flush()
 
     threading.Thread(target=flusher, daemon=True).start()
+
+    def recs_clock():
+        while not stop.wait(RECS_CHECK_SECONDS):
+            try:
+                APP.recs.tick()
+            except Exception:
+                log.exception("Consigli: errore nel controllo periodico")
+
+    if APP.ai.enabled:
+        threading.Thread(target=recs_clock, daemon=True).start()
 
     httpd = Server((HOST, PORT), Handler)
     httpd.daemon_threads = True
