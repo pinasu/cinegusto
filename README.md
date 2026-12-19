@@ -335,9 +335,8 @@ Gemini propone **40 film** che condividono il nucleo di quelli amati, anche di g
 | ★ | −1,7 | da evitare |
 
 Con questi pesi costruisce un profilo di **generi**, **parole chiave/temi**, **registi** e **attori**. Poi assegna a ogni film un'**affinità**, sommando:
-- generi: somma dei pesi normalizzati dei suoi generi, divisa per √(numero di generi);
-- bonus per temi (0,12 × peso) e regista (0,5 × peso), quando la scheda del film è in memoria;
-- qualità: `(voto TMDB − 6,5) × 0,3` se il film ha più di 80 voti, altrimenti −0,2.
+- **gusti**: somma dei pesi normalizzati dei generi, divisa per √(numero di generi), più il bonus per i temi (0,12 × peso) e per il regista (0,5 × peso) quando la scheda del film è in memoria — il tutto moltiplicato per 1,3;
+- **qualità**: `(voto TMDB − 6,5) × 0,3` se il film ha più di 80 voti, altrimenti −0,2.
 
 In Per te si aggiunge la posizione nella lista di Gemini, `2,4 × (1 − posizione/40)`.
 
@@ -364,7 +363,7 @@ La percentuale mostrata è `50 + 46 × tanh(punteggio / 2,6)`: una curva morbida
 ### Perché un server in Python con la sola libreria standard
 - **Nessuna dipendenza**: niente `pip install`, niente `node_modules`, niente compilazioni. Basta il Python 3 già disponibile sulle distribuzioni Linux, e un aggiornamento di sistema non può rompere librerie che non ci sono.
 - **Gira anche su macchine modeste**: niente Docker né Node.js, solo il Python di sistema — ci gira perfino un vecchio Raspberry con processore ARMv6, che Docker non supporta più.
-- **Leggero**: circa 20-30 MB di RAM, più la cache (16 MB al massimo, regolabile con `CACHE_MB`). Anche sui 512 MB di un Raspberry vecchio resta molto margine.
+- **Leggero**: circa 45 MB di RAM, più la cache (16 MB al massimo, regolabile con `CACHE_MB`). Anche sui 512 MB di un Raspberry vecchio resta molto margine.
 - **`ThreadingHTTPServer`**: ogni richiesta ha un suo thread. Così più dispositivi, e i loghi che si caricano in parallelo, non si bloccano a vicenda. La maggior parte del tempo è attesa di rete verso TMDB, quindi anche un solo core basta.
 
 ### Perché il server fa da proxy verso TMDB
@@ -381,14 +380,14 @@ La percentuale mostrata è `50 + 46 × tanh(punteggio / 2,6)`: una curva morbida
 - **Backup automatici**: alla prima scrittura di ogni giorno il server copia lo stato in `data/backups/state-AAAA-MM-GG.json`, con la stessa scrittura atomica, e tiene gli ultimi 14 (`BACKUP_KEEP`). Se il backup non riesce (per esempio a disco pieno) lo segnala nel log, e il salvataggio dei dati non ne risente.
 - **File danneggiato?** Se `state.json` non è un JSON valido, il server lo rinomina in `.corrupt-<timestamp>` (non lo cancella), riparte vuoto e lo segnala nel log: puoi ripristinare un backup (§13). Se solo alcune parti hanno un contenuto inatteso, tiene quelle valide e salva una copia del file com'era in `.corrupt-<timestamp>`. Un file salvato con il Blocco note di Windows (con BOM) viene letto normalmente.
 - **File illeggibile?** Se `state.json`, `config.json` o `secret.key` esistono ma non si riescono a leggere (permessi, errore del disco), il server **non parte**, per non sostituirli con file vuoti: il motivo, e per i permessi il comando per correggerli, è nel log (§14). systemd ritenta ogni 5 secondi, quindi dopo la correzione riparte da solo.
-- **Cosa resta sul dispositivo**: solo la cache dei consigli calcolati e la coda delle modifiche non ancora inviate (localStorage). Nient'altro.
+- **Cosa resta sul dispositivo**: solo la coda delle modifiche non ancora inviate (localStorage). Nient'altro: niente consigli, nessuna chiave, nessun dato personale.
 
 ### Sincronizzazione lato app
 - All'avvio l'app scarica lo stato (`/api/state`) e se ne fa una "fotografia".
 - A ogni modifica confronta lo stato attuale con la fotografia, genera le operazioni necessarie e le mette in una **coda salvata in localStorage**, poi le invia. Se l'invio fallisce, ritenta ogni 8 secondi, quando torna la rete (`online`) e quando riapri la scheda. Prima dell'invio unisce le operazioni sulla stessa voce, tenendo solo l'ultima, e le spedisce in pacchetti di al massimo 500 operazioni (circa 1 MB), così anche un backup grande rientra nei limiti del server.
 - Se il server rifiuta un pacchetto come non valido (400), l'app lo divide fino a isolare le operazioni colpevoli, le scarta con un avviso e salva le altre: un'operazione sbagliata non blocca più la coda.
 - Quando la scheda torna visibile, l'app riscarica lo stato se la revisione è cambiata e riapplica sopra eventuali modifiche ancora in coda. Una risposta arrivata mentre altre modifiche erano in viaggio viene scartata e richiesta di nuovo, così una modifica appena fatta non sparisce.
-- Se la memoria del browser (localStorage) è piena, l'app libera la cache dei consigli; se non basta avvisa che le modifiche in coda partiranno solo tenendo aperta l'app.
+- Se la memoria del browser (localStorage) è piena, l'app rinuncia alla copia in locale della coda e avvisa che le modifiche partiranno solo tenendo aperta l'app.
 
 ### Accesso con password
 - Se `APP_PASSWORD` è impostata, tutte le API (tranne `/api/me`, `/api/login` e `/api/health`) richiedono un **cookie di sessione**.
@@ -412,7 +411,7 @@ La pagina viene servita con una **Content-Security-Policy** restrittiva: script 
 - **Consigli salvati** in `data/recs.json` (al massimo 300 film, scrittura atomica), con lo stato dell'ultimo aggiornamento. Un thread del server controlla ogni `RECS_CHECK_SECONDS` secondi se è il momento di aggiornarli (§9): la regola sta in `recs_due()`, che si può provare senza aspettare la notte. Il nuovo lotto si prepara tutto in memoria e si salva solo se completo ed entro l'ora concessa, quindi un errore non tocca i consigli già salvati.
 
 ### Frontend
-- **Un solo file**, `index.html`, in **JavaScript puro** (nessun framework, nessuna compilazione). È facile da leggere e da modificare, e il server lo tiene in memoria anche compresso (gzip): circa 26 KB trasferiti.
+- **Un solo file**, `index.html`, in **JavaScript puro** (nessun framework, nessuna compilazione). È facile da leggere e da modificare, e il server lo tiene in memoria anche compresso (gzip): circa 27 KB trasferiti.
 - **Router basato su `#hash`** (`#per-te`, `#esplora`, `#visti`, `#da-vedere`, `#gusti`, `#impostazioni`): ogni sezione ha un suo indirizzo e il tasto Indietro funziona.
 - **Responsivo**: barra in alto su schermi larghi, barra in basso su telefono (sotto gli 820 px), griglia di locandine fluida. Rispetta il tema chiaro o scuro del sistema (`prefers-color-scheme`), anche sui browser meno recenti che non conoscono `light-dark()`, e la preferenza per le animazioni ridotte.
 - **Accessibile**: si usa da tastiera e con i lettori di schermo; la scheda del film tiene il focus al suo interno, si chiude con Esc e restituisce il focus alla locandina da cui è stata aperta; stelle, filtri e messaggi annunciano il loro stato. Le stelle piene e vuote hanno un contrasto di almeno 3:1 con lo sfondo in entrambi i temi.
