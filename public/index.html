@@ -254,6 +254,10 @@ let SV={hasKey:false,keySource:'',authRequired:false,ai:false,aiModel:''};
 let SNAP={settings:{}},QUEUE=[],REV=-1,ACKS=0,saveT=null,flushT=null,flushing=false;
 try{localStorage.removeItem('cinegusto_recs')}catch(e){} // consigli calcolati nel browser: non più usati
 try{QUEUE=JSON.parse(localStorage.getItem('cinegusto_queue')||'[]')||[]}catch(e){QUEUE=[]}
+// Foto immediata dello stato di fabbrica: senza, la prima diff() (dentro pull(), all'avvio)
+// scambia i valori predefiniti per modifiche e le rimanda al server, cancellando le
+// impostazioni vere (regione, piattaforme scelte) a ogni riavvio dell'app.
+snapTake();
 function snapTake(){SNAP={settings:{}};for(const c of SYNC){SNAP[c]={};for(const k in S[c])SNAP[c][k]=JSON.stringify(S[c][k])}for(const k of SETK)SNAP.settings[k]=JSON.stringify(S.settings[k])}
 function diff(){const ops=[];
  for(const c of SYNC){const cur=S[c],old=SNAP[c]||{};for(const k in cur){if(JSON.stringify(cur[k])!==old[k])ops.push({c,k:String(k),v:cur[k]})}for(const k in old)if(!(k in cur))ops.push({c,k,v:null})}

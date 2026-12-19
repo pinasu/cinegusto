@@ -169,4 +169,25 @@ describe('sincronizzazione', { skip }, () => {
       await until(async () => (await s.api.state()).settings.region === 'FR', 8000, 'paese salvato sul server');
     } finally { await p.close(); await s.stop(); }
   });
+
+  test('riavvio dell\'app: le impostazioni sul server non vengono sovrascritte dai valori predefiniti', async () => {
+    const s = await startStack();
+    // impostazioni "scelte dall'utente" già sul server (es. da un altro dispositivo)
+    await s.api.ops([
+      { c: 'settings', k: 'region', v: 'CH' },
+      { c: 'settings', k: 'providers', v: [986, 337] },
+      { c: 'settings', k: 'onlyMine', v: true },
+      { c: 'settings', k: 'provInit', v: true },
+    ]);
+    const p = await openApp(browser, s); // pagina nuova = riavvio dell'app, coda locale vuota
+    try {
+      await firstCardId(p);
+      await p.waitFor("!document.getElementById('sync').classList.contains('on')", 8000, 'sincronizzato');
+      await sleep(300); // margine per un eventuale invio improprio all'avvio
+      const st = await s.api.state();
+      assert.equal(st.settings.region, 'CH', 'la regione scelta non va persa al riavvio');
+      assert.deepEqual(st.settings.providers, [986, 337], 'le piattaforme scelte non tornano ai valori predefiniti');
+      assert.equal(st.settings.provInit, true, 'provInit non deve tornare false (rilancerebbe le piattaforme predefinite)');
+    } finally { await p.close(); await s.stop(); }
+  });
 });
